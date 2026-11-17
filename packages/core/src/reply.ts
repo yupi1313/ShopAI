@@ -29,6 +29,8 @@ export interface TurnEnd {
   text: string;
   /** The model call failed and `text` is the error line. */
   failed: boolean;
+  /** A tool ran this turn. Some change things at once (basket_remove), so none may pass without a trace. */
+  acted: boolean;
   /** Shop actions waiting for a tap; their buttons need a message to hang under. */
   pending: number;
   roundsExhausted: boolean;
@@ -36,11 +38,12 @@ export interface TurnEnd {
 
 /**
  * The text a turn ends with, and whether it ends without a reply. Only an
- * overheard message can end silent, and never while buttons wait for a tap.
+ * overheard message can end silent, and never once a tool ran or while
+ * buttons wait for a tap.
  */
 export function settleReply(end: TurnEnd): { text: string; silent: boolean } {
   const marker = isSilentReply(end.text);
-  if (!end.addressed && end.pending === 0 && (marker || end.failed || !end.text)) return { text: "", silent: true };
+  if (!end.addressed && !end.acted && end.pending === 0 && (marker || end.failed || !end.text)) return { text: "", silent: true };
   if (end.text && !marker) return { text: end.text, silent: false };
   return {
     text: end.roundsExhausted ? "I did several steps but did not reach a final answer. What exactly should I do next?" : "…",

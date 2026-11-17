@@ -162,7 +162,14 @@ export class Agent {
       }
     }
 
-    const settled = settleReply({ addressed, text: finalText, failed, pending: pending.length, roundsExhausted: rounds >= MAX_TOOL_ROUNDS });
+    const settled = settleReply({
+      addressed,
+      text: finalText,
+      failed,
+      acted: executions.length > 0,
+      pending: pending.length,
+      roundsExhausted: rounds >= MAX_TOOL_ROUNDS,
+    });
 
     // An overheard message is remembered even when it gets no reply, so a later
     // "add what we need for that" has something to refer to.

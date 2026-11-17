@@ -8,7 +8,9 @@ export class KeyedQueue {
   /** `queued` is true when the task has to wait behind another one. */
   run<T>(key: string, task: () => Promise<T>): { queued: boolean; result: Promise<T> } {
     const prev = this.tails.get(key);
-    const result = prev ? prev.then(task) : task();
+    // The async wrapper turns a throw before the task's first await into a rejection.
+    const start = async (): Promise<T> => task();
+    const result = prev ? prev.then(task) : start();
     const tail = result.then(
       () => undefined,
       () => undefined,

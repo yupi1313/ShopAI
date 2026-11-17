@@ -53,3 +53,13 @@ test("KeyedQueue: different keys do not wait on each other", async () => {
   gate.resolve();
   await a.result;
 });
+
+test("KeyedQueue: a task that throws before its first await rejects its result, not the caller (MiMo review)", async () => {
+  const q = new KeyedQueue();
+  const boom = (): Promise<void> => {
+    throw new Error("sync boom");
+  };
+  const a = q.run("chat", boom);
+  await assert.rejects(a.result, /sync boom/u);
+  assert.equal(await q.run("chat", async () => "next").result, "next");
+});

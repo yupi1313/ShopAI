@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SILENT_REPLY, isSilentReply, settleReply, type TurnEnd } from "./reply.js";
 
-const end = (o: Partial<TurnEnd>): TurnEnd => ({ addressed: false, text: "", failed: false, pending: 0, roundsExhausted: false, ...o });
+const end = (o: Partial<TurnEnd>): TurnEnd => ({ addressed: false, text: "", failed: false, acted: false, pending: 0, roundsExhausted: false, ...o });
 
 test("isSilentReply: the marker, however the model dresses it", () => {
   assert.equal(isSilentReply(SILENT_REPLY), true);
@@ -37,6 +37,13 @@ test("settleReply: an overheard message the model acted on is answered", () => {
 
 test("settleReply: never silent while buttons wait for a tap", () => {
   assert.deepEqual(settleReply(end({ text: SILENT_REPLY, pending: 1 })), { text: "…", silent: false });
+});
+
+test("settleReply: never silent once a tool ran, so nothing happens without a trace (MiMo review)", () => {
+  assert.deepEqual(settleReply(end({ text: SILENT_REPLY, acted: true })), { text: "…", silent: false });
+  assert.deepEqual(settleReply(end({ text: "[Готово]", acted: true })), { text: "…", silent: false });
+  assert.deepEqual(settleReply(end({ text: "I could not reach the model.", failed: true, acted: true })), { text: "I could not reach the model.", silent: false });
+  assert.equal(settleReply(end({ text: "", acted: true, roundsExhausted: true })).silent, false);
 });
 
 test("settleReply: an addressed message is always answered", () => {

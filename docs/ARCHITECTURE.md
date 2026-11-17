@@ -453,7 +453,9 @@ This is what turns "buy pasta" into the right pasta.
   other message is *overheard*: the model acts on it only when it is
   plainly shopping business ("we're out of milk") and otherwise answers
   with the marker `[silent]`, on which the bot posts nothing, shows no
-  "typing…" and reports no errors (`packages/core/src/reply.ts`). Overheard
+  "typing…" and reports no errors (`packages/core/src/reply.ts`). A turn in
+  which any tool ran is never silent, so nothing changes without a trace
+  in the chat. Overheard
   messages are kept in the conversation memory either way, so a later
   request can refer to them; they share its 20-turn window with real
   exchanges. Messages from people who are not members are still dropped

@@ -175,9 +175,14 @@ export function createBot(deps: BotDeps): Bot<BotContext> {
     const n = await markAllBought(db, household.id, list.id);
     await ctx.reply(t(ctx.lang).allDone(n));
   });
-  bot.command("reset", async (ctx) => {
-    await clearTurns(db, chatKeyOf(ctx.chat.id));
-    await ctx.reply(t(ctx.lang).resetDone);
+  bot.command("reset", (ctx) => {
+    // Queued behind any turn in flight, which would otherwise write the old context back.
+    const key = chatKeyOf(ctx.chat.id);
+    const { result } = turns.run(key, async () => {
+      await clearTurns(db, key);
+      await ctx.reply(t(ctx.lang).resetDone);
+    });
+    void result.catch((err: unknown) => log.error({ err, chatKey: key }, "reset failed"));
   });
   bot.command("store", (ctx) => handleStoreCommand(ctx, storeLoginDeps));
 
@@ -463,15 +468,17 @@ export function createBot(deps: BotDeps): Bot<BotContext> {
       if (addressed) showTyping();
       try {
         const out = await agent.run({ ctx: toolCtx(ctx), userText: text, addressed, onProgress: showTyping });
-        if (!out.silent) {
-          const replyOpts = isPrivate ? {} : { reply_parameters: { message_id: ctx.message.message_id } };
-          const chunks = chunkText(out.text, 4000);
-          const pendingKb = await pendingKeyboard(db, out.pending);
-          for (let i = 0; i < chunks.length; i++) {
-            const lastChunk = i === chunks.length - 1;
-            const kb = lastChunk ? pendingKb : undefined;
-            await ctx.reply(chunks[i]!, { ...replyOpts, ...(kb ? { reply_markup: kb } : {}) });
-          }
+        if (out.silent) {
+          log.info({ chatKey: key, addressed, silent: true, rounds: out.rounds }, "agent turn done");
+          return;
+        }
+        const replyOpts = isPrivate ? {} : { reply_parameters: { message_id: ctx.message.message_id } };
+        const chunks = chunkText(out.text, 4000);
+        const pendingKb = await pendingKeyboard(db, out.pending);
+        for (let i = 0; i < chunks.length; i++) {
+          const lastChunk = i === chunks.length - 1;
+          const kb = lastChunk ? pendingKb : undefined;
+          await ctx.reply(chunks[i]!, { ...replyOpts, ...(kb ? { reply_markup: kb } : {}) });
         }
         if (out.pending.length === 0 && out.toolsUsed.some((n) => LIST_MUTATING_TOOLS.has(n))) {
           await renderList(ctx, "send");
