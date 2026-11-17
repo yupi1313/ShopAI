@@ -26,7 +26,7 @@ open items are in section 16.
 | 2026-09-16 | Stack: **TypeScript everywhere, Postgres** (recommendation accepted pending your reply, rationale in section 4). |
 | 2026-09-16 | Git on `main`, remote `https://github.com/yupi1313/ShopAI`. Commits and pushes as GitHub user **yupi1313** (repo-local identity; yupi1313 is the active `gh` account on the PC). |
 | 2026-09-16 | Web page hostname **shop.chern.nl** (proposed). Registrar is Porkbun but DNS is delegated to **Cloudflare**, so records are managed in Cloudflare and exposure is via **Cloudflare Tunnel** (section 10). |
-| 2026-09-16 | In group chats the bot reacts only when **@mentioned, replied to, or called by a nickname**: `shopai`, `шопаи`, `шоппер`, `шон`. The nickname list is admin-editable and will grow. |
+| 2026-09-16 | In group chats the bot reacts only when **@mentioned, replied to, or called by a nickname**: `shopai`, `шопаи`, `шоппер`, `шон`. The nickname list is admin-editable and will grow. **Superseded 2026-11-17**: the bot now reads every group message and stays silent on what is not shopping business (section 11); a mention, reply or nickname only guarantees an answer. |
 | 2026-09-16 | Server access: dedicated key `~/.ssh/shopai_ed25519` generated on the PC; **awaiting authorisation** on the box (root and ubuntu currently refuse every key present). The Hetzner key `lucky-deploy` should work per the user, but its private key was not found under that name on the PC. |
 | 2026-09-16 | Telegram bot is **@CheShopBot**; privacy mode already off; token kept in the local gitignored `.env`, to be copied to the server. |
 | 2026-09-16 | **Phase 1 deployed** at 14:26 UTC: pnpm monorepo (`@shopai/llm`, `@shopai/db`, `@shopai/core`, `@shopai/capability-grocery`, `apps/server`), Postgres 16 + server containers on the box under `/opt/shopai`, migrations applied, agent up with 10 grocery tools, long polling running. Deploy path is `deploy/deploy.sh` (git archive over ssh + compose build). ZAGI verified with a Russian tool-calling request. Admin id and tunnel certificate were still pending. |
@@ -443,15 +443,24 @@ This is what turns "buy pasta" into the right pasta.
 
 - **Allowlist** of Telegram user ids, deny by default. Roles `admin` and
   `member`. Unknown users get one refusal and are logged.
-- **Group chats:** the bot acts on commands, @mentions, replies to its own
-  messages, and messages that address it by a **nickname** anywhere in the
-  text: `shopai`, `шопаи`, `шоппер`, `шон` to start, matched
-  case-insensitively as whole words in Latin and Cyrillic, with the list
-  stored per household and editable by an admin (`/nicknames`). Everything
-  else in the group is ignored and never sent to the model. Nickname
-  detection requires Telegram's bot privacy mode to be **off** for this
-  bot, otherwise Telegram only delivers commands and mentions to it; that
-  is a BotFather setting, noted in `docs/OPERATIONS.md`.
+- **Group chats:** the bot **reads every text message a family member
+  posts** (since 2026-11-17), and each one is sent to the model. A message
+  is *addressed* when it @mentions the bot, replies to one of its messages,
+  or names it by a **nickname** anywhere in the text: `shopai`, `шопаи`,
+  `шоппер`, `шон` to start, matched case-insensitively as whole words in
+  Latin and Cyrillic, with the list stored per household and editable by
+  an admin (`/nicknames`). An addressed message always gets an answer. Any
+  other message is *overheard*: the model acts on it only when it is
+  plainly shopping business ("we're out of milk") and otherwise answers
+  with the marker `[silent]`, on which the bot posts nothing, shows no
+  "typing…" and reports no errors (`packages/core/src/reply.ts`). Overheard
+  messages are kept in the conversation memory either way, so a later
+  request can refer to them; they share its 20-turn window with real
+  exchanges. Messages from people who are not members are still dropped
+  before the model. Reading everything requires Telegram's bot privacy
+  mode to be **off** for this bot, otherwise Telegram only delivers
+  commands and mentions to it; that is a BotFather setting, noted in
+  `docs/OPERATIONS.md`.
 - **Secrets** (bot token, shared ZAGI key, Postgres password, session master
   key) live in `.env` with mode 600. AH tokens are encrypted at rest with
   libsodium secretbox under the master key.

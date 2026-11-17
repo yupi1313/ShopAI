@@ -14,7 +14,7 @@ import {
   type Household,
   type Member,
 } from "@shopai/db";
-import { addressesBot, clearTurns, escapeHtml, type Agent, type ToolContext } from "@shopai/core";
+import { KeyedQueue, addressesBot, clearTurns, escapeHtml, type Agent, type ToolContext } from "@shopai/core";
 import { buildClient, type BasketChange } from "@shopai/capability-store";
 import {
   LIST_MUTATING_TOOLS,
@@ -60,7 +60,8 @@ export function createBot(deps: BotDeps): Bot<BotContext> {
   let household = deps.household;
   const bot = new Bot<BotContext>(cfg.TELEGRAM_BOT_TOKEN);
   const refusedAt = new Map<number, number>();
-  const chatLocks = new Map<string, Promise<void>>();
+  // One agent turn per chat at a time; later messages wait their turn.
+  const turns = new KeyedQueue();
 
   const chatKeyOf = (chatId: number) => `tg:${chatId}`;
   const nicknames = () => household.settings.nicknames ?? cfg.nicknames;
@@ -159,22 +160,6 @@ export function createBot(deps: BotDeps): Bot<BotContext> {
       chatKind: ctx.chat.type === "channel" ? "group" : ctx.chat.type,
       now: new Date(),
     };
-  }
-
-  function withChatLock<T>(key: string, fn: () => Promise<T>): { started: boolean; result: Promise<T | undefined> } {
-    const prev = chatLocks.get(key);
-    if (prev) {
-      // Queue behind the running agent turn rather than running two at once.
-      const chained = prev.then(fn, fn);
-      chatLocks.set(key, chained.then(() => undefined, () => undefined));
-      return { started: false, result: chained };
-    }
-    const run = fn();
-    chatLocks.set(key, run.then(() => undefined, () => undefined));
-    void run.finally(() => {
-      if (chatLocks.get(key) === undefined) return;
-    });
-    return { started: true, result: run };
   }
 
   // ---- commands ----
@@ -453,43 +438,59 @@ export function createBot(deps: BotDeps): Bot<BotContext> {
     // A pasted AH login code in a private chat is consumed before the agent.
     if (await maybeConsumeCode(ctx, storeLoginDeps)) return;
     const isPrivate = ctx.chat.type === "private";
-    if (!isPrivate) {
-      const replyToBot = ctx.message.reply_to_message?.from?.id === bot.botInfo.id;
-      if (!replyToBot && !addressesBot(text, bot.botInfo.username, nicknames())) return;
-    }
+    // In a group every member's message goes to the agent. `addressed` only
+    // decides whether the bot owes an answer: an overheard message that is not
+    // shopping business ends silent, and nothing about it shows in the chat.
+    const addressed =
+      isPrivate ||
+      ctx.message.reply_to_message?.from?.id === bot.botInfo.id ||
+      addressesBot(text, bot.botInfo.username, nicknames());
     if (!deps.agent) {
-      await ctx.reply(t(ctx.lang).modelDown);
+      if (addressed) await ctx.reply(t(ctx.lang).modelDown);
       return;
     }
     const agent = deps.agent;
     const key = chatKeyOf(ctx.chat.id);
 
-    const { started, result } = withChatLock(key, async () => {
-      const typing = setInterval(() => void ctx.replyWithChatAction("typing").catch(() => {}), 4000);
-      void ctx.replyWithChatAction("typing").catch(() => {});
+    const { queued, result } = turns.run(key, async () => {
+      let typing: ReturnType<typeof setInterval> | undefined;
+      const showTyping = (): void => {
+        if (typing) return;
+        void ctx.replyWithChatAction("typing").catch(() => {});
+        typing = setInterval(() => void ctx.replyWithChatAction("typing").catch(() => {}), 4000);
+      };
+      // Overheard: no "typing…" until the model reaches for a tool, i.e. decides to act.
+      if (addressed) showTyping();
       try {
-        const out = await agent.run({ ctx: toolCtx(ctx), userText: text });
-        const replyOpts = isPrivate ? {} : { reply_parameters: { message_id: ctx.message.message_id } };
-        const chunks = chunkText(out.text, 4000);
-        const pendingKb = await pendingKeyboard(db, out.pending);
-        for (let i = 0; i < chunks.length; i++) {
-          const lastChunk = i === chunks.length - 1;
-          const kb = lastChunk ? pendingKb : undefined;
-          await ctx.reply(chunks[i]!, { ...replyOpts, ...(kb ? { reply_markup: kb } : {}) });
+        const out = await agent.run({ ctx: toolCtx(ctx), userText: text, addressed, onProgress: showTyping });
+        if (!out.silent) {
+          const replyOpts = isPrivate ? {} : { reply_parameters: { message_id: ctx.message.message_id } };
+          const chunks = chunkText(out.text, 4000);
+          const pendingKb = await pendingKeyboard(db, out.pending);
+          for (let i = 0; i < chunks.length; i++) {
+            const lastChunk = i === chunks.length - 1;
+            const kb = lastChunk ? pendingKb : undefined;
+            await ctx.reply(chunks[i]!, { ...replyOpts, ...(kb ? { reply_markup: kb } : {}) });
+          }
         }
         if (out.pending.length === 0 && out.toolsUsed.some((n) => LIST_MUTATING_TOOLS.has(n))) {
           await renderList(ctx, "send");
         }
-        log.info({ chatKey: key, tools: out.toolsUsed, rounds: out.rounds }, "agent turn done");
+        log.info({ chatKey: key, addressed, silent: out.silent, tools: out.toolsUsed, rounds: out.rounds }, "agent turn done");
       } finally {
         clearInterval(typing);
       }
     });
-    if (!started) await ctx.reply(t(ctx.lang).busy).catch(() => {});
-    await result.catch((err) => {
-      log.error({ err, chatKey: key }, "agent turn failed");
-      return ctx.reply(t(ctx.lang).modelDown).catch(() => {});
+    const settled = result.catch(async (err: unknown) => {
+      log.error({ err, chatKey: key, addressed }, "agent turn failed");
+      if (addressed) await ctx.reply(t(ctx.lang).modelDown).catch(() => {});
     });
+    // grammY handles updates one at a time, so an awaited turn holds back every
+    // button tap and command. Overheard turns are the common case in a group
+    // and run in the background; an addressed one is awaited, as before.
+    if (!addressed) return;
+    if (queued) await ctx.reply(t(ctx.lang).busy).catch(() => {});
+    await settled;
   });
 
   bot.catch((err) => {

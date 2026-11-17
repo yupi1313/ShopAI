@@ -12,6 +12,7 @@ import { and, eq, llmCalls, pendingActions, type Db, type StoredTurn } from "@sh
 import type { Capability, Logger, ToolContext } from "./types.js";
 import { ToolRegistry, compactJson, type ToolExecution } from "./tools.js";
 import { appendTurns, loadTurns } from "./memory.js";
+import { OVERHEARD_RULE, settleReply } from "./reply.js";
 
 export const MAX_TOOL_ROUNDS = 8;
 export const PENDING_ACTION_TTL_MS = 15 * 60 * 1000;
@@ -28,6 +29,11 @@ export interface AgentDeps {
 export interface AgentInput {
   ctx: ToolContext;
   userText: string;
+  /**
+   * False for a group message that neither names the bot nor replies to it.
+   * Such a turn may end silent (see reply.ts). Default true.
+   */
+  addressed?: boolean;
   /** Called after each tool round with a short status, for "typing…"-style feedback. */
   onProgress?(status: string): Promise<void> | void;
 }
@@ -39,7 +45,10 @@ export interface PendingConfirmation {
 }
 
 export interface AgentOutput {
+  /** Empty when `silent`. */
   text: string;
+  /** An overheard message that needs no reply: post nothing. */
+  silent: boolean;
   toolsUsed: string[];
   /** Every tool executed this turn with its result, so interfaces can render follow-up buttons. */
   executions: ToolExecution[];
@@ -59,8 +68,10 @@ export class Agent {
     const { ctx, userText } = input;
     const { llm, db, log } = this.deps;
     const specs = this.registry.specs();
+    const addressed = input.addressed !== false;
 
-    const system = await this.composeSystemPrompt(ctx);
+    const base = await this.composeSystemPrompt(ctx);
+    const system = addressed ? base : `${base}\n\n${OVERHEARD_RULE}`;
     const history = await loadTurns(db, ctx.chatKey);
     const messages: ChatMessage[] = [
       { role: "system", content: system },
@@ -75,6 +86,7 @@ export class Agent {
     const executions: ToolExecution[] = [];
     const pending: PendingConfirmation[] = [];
     let finalText = "";
+    let failed = false;
     let rounds = 0;
 
     for (; rounds < MAX_TOOL_ROUNDS; rounds++) {
@@ -88,6 +100,7 @@ export class Agent {
         });
       } catch (err) {
         await this.logCall(ctx, null, err);
+        failed = true;
         if (err instanceof ZagiEmptyReplyError) {
           finalText = "The model ran out of thinking budget on this one. Try a shorter request.";
         } else if (err instanceof ZagiHttpError) {
@@ -149,18 +162,18 @@ export class Agent {
       }
     }
 
-    if (!finalText) {
-      finalText = rounds >= MAX_TOOL_ROUNDS ? "I did several steps but did not reach a final answer. What exactly should I do next?" : "…";
-    }
+    const settled = settleReply({ addressed, text: finalText, failed, pending: pending.length, roundsExhausted: rounds >= MAX_TOOL_ROUNDS });
 
+    // An overheard message is remembered even when it gets no reply, so a later
+    // "add what we need for that" has something to refer to.
     const now = ctx.now.toISOString();
     const newTurns: StoredTurn[] = [
       { role: "user", who: ctx.chatKind === "private" ? undefined : ctx.member.displayName, content: userText, at: now },
-      { role: "assistant", content: finalText, at: now },
     ];
+    if (!settled.silent) newTurns.push({ role: "assistant", content: settled.text, at: now });
     await appendTurns(db, ctx.household.id, ctx.chatKey, newTurns);
 
-    return { text: finalText, toolsUsed, executions, pending, rounds: rounds + 1 };
+    return { text: settled.text, silent: settled.silent, toolsUsed, executions, pending, rounds: rounds + 1 };
   }
 
   /** Run a queued shop action after a human confirmed it. Idempotent per row. */

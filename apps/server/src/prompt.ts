@@ -13,7 +13,7 @@ export function makeSystemPromptBuilder(db: Db) {
     const where =
       ctx.chatKind === "private"
         ? `a private chat with ${ctx.member.displayName}`
-        : `the family group chat; each user message is prefixed with [Name]; you are talking with ${ctx.member.displayName} right now`;
+        : `the family group chat, where you read every message; each user message is prefixed with [Name]; the latest one is from ${ctx.member.displayName}`;
 
     return [
       `You are ShopAI, the family's grocery and shopping assistant, working inside Telegram. The family also calls you: ${nicknames}.`,

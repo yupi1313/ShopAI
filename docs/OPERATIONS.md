@@ -107,8 +107,8 @@ its own Caddy. Decided after recon.
 The bot exists: **@CheShopBot** (bot id `8690959586`), created
 2026-09-16. Verified with `getMe`: `can_join_groups: true` and
 `can_read_all_group_messages: true`, so **privacy mode is already off** and
-nickname triggers in groups will work. No webhook is set; the app uses long
-polling.
+the bot receives every group message, which it relies on. No webhook is
+set; the app uses long polling.
 
 - The token is stored in the PC's local `D:\AI\ShopAI\.env` (gitignored,
   never committed) and must be copied into `/opt/shopai/.env` as
@@ -185,8 +185,10 @@ docker compose --env-file ../.env exec postgres psql -U shopai -d shopai
    name is taken from Telegram on first contact.
 2. Add family members with `/members add <id> Name` (admin only), or let
    them message the bot once and use the id from the notification.
-3. Add the bot to the family group. It reacts to commands, replies to its
-   own messages, @mentions and the nicknames (`/nicknames` to manage).
+3. Add the bot to the family group. It reads every member's message and
+   acts on the ones about shopping; commands, replies to its own messages,
+   @mentions and the nicknames (`/nicknames` to manage) always get an
+   answer. Every group message is one model call: `/stats` shows the volume.
 4. `/stats` shows LLM calls, tokens and latency for the last 24 h.
 
 **Web layer keys** (all optional, in `/opt/shopai/.env`, then `restart
