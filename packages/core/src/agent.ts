@@ -14,7 +14,11 @@ import { ToolRegistry, compactJson, type ToolExecution } from "./tools.js";
 import { appendTurns, loadTurns } from "./memory.js";
 import { OVERHEARD_RULE, settleReply } from "./reply.js";
 
-export const MAX_TOOL_ROUNDS = 8;
+export const MAX_TOOL_ROUNDS = 16;
+
+/** Sent, as the user, when the tool rounds run out; the next call has no tools. */
+export const ROUNDS_EXHAUSTED_NUDGE =
+  "[system] The tool budget for this message is used up; no more tools now. Reply to the user in their language: what you found or did so far (concrete items), what is still left, and that they can say \"дальше\" to continue from there.";
 export const PENDING_ACTION_TTL_MS = 15 * 60 * 1000;
 
 export interface AgentDeps {
@@ -159,6 +163,22 @@ export class Agent {
           name: call.name,
           content: compactJson(exec.result),
         });
+      }
+    }
+
+    // Out of rounds with tool results the model never saw answered: one more
+    // call without tools, so the user hears what was found and what is left
+    // instead of a canned line (2026-11-28: a weekly basket ran 15 searches,
+    // hit the limit and lost all of it).
+    if (rounds >= MAX_TOOL_ROUNDS && !failed && !finalText) {
+      messages.push({ role: "user", content: ROUNDS_EXHAUSTED_NUDGE });
+      try {
+        const res = await llm.chatWithBudget({ messages, maxTokens: DEFAULT_CHAT_MAX_TOKENS, temperature: 0.2 });
+        await this.logCall(ctx, res, null);
+        finalText = res.text.trim();
+      } catch (err) {
+        await this.logCall(ctx, null, err);
+        log.error({ err, chatKey: ctx.chatKey }, "llm wrap-up call failed");
       }
     }
 
