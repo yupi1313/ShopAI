@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { z } from "zod";
-import { ToolRegistry, argsFromModel, expandShopCall } from "./tools.js";
+import { ToolRegistry, argsFromModel, expandShopCall, pendingKeyOf, splitAlreadyWaiting } from "./tools.js";
 import { defineTool, type PendingExpansion, type ToolContext, type ToolDef } from "./types.js";
 
 const warnings: string[] = [];
@@ -55,4 +55,19 @@ test("the model never sees or sets keys outside modelSchema", () => {
   assert.deepEqual(argsFromModel(addFull as ToolDef<unknown>, { id: "x", listItemId: 99 }), { id: "x" });
   // Tools without a modelSchema are untouched.
   assert.deepEqual(argsFromModel(add as ToolDef<unknown>, { id: 1, other: 2 }), { id: 1, other: 2 });
+});
+
+test("a product already waiting for a tap is not queued again, also within one batch", () => {
+  const keyed = defineTool({ name: "basket_add", description: "d", schema: z.object({ id: z.number() }), sideEffect: "shop", handler: async () => ({}), pendingKey: (a) => `ah:${String(a.id)}` });
+  const reg = new ToolRegistry([{ name: "store", tools: [keyed, view] as ToolDef<never>[] }]);
+  const waiting = new Set([pendingKeyOf(reg, "basket_add", { id: 186633 })!]);
+  const actions = [
+    { tool: "basket_add", args: { id: 186633 } }, // waits from an earlier message
+    { tool: "basket_add", args: { id: 5 } },
+    { tool: "basket_add", args: { id: 5 } }, // repeat within the batch
+    { tool: "basket_view", args: {} }, // no key: never skipped
+  ];
+  const { fresh, skipped } = splitAlreadyWaiting(reg, actions, waiting);
+  assert.deepEqual(fresh.map((a) => a.args), [{ id: 5 }, {}]);
+  assert.deepEqual(skipped.map((a) => a.args), [{ id: 186633 }, { id: 5 }]);
 });

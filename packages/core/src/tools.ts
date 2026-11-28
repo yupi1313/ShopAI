@@ -94,6 +94,33 @@ export function compactJson(value: unknown, maxChars = 6000): string {
   return `${s.slice(0, maxChars)}…(truncated ${s.length - maxChars} chars)`;
 }
 
+/** The pendingKey of a queued action, or null when its tool has none. */
+export function pendingKeyOf(registry: ToolRegistry, tool: string, args: Record<string, unknown>): string | null {
+  const t = registry.get(tool);
+  const k = t?.pendingKey?.(args) ?? null;
+  return k === null ? null : `${tool}:${k}`;
+}
+
+/**
+ * Split actions into those to queue and those already waiting for a tap
+ * (`waiting` holds their keys). Keys of the queued ones are added to
+ * `waiting`, so a repeat within the same batch is skipped too.
+ */
+export function splitAlreadyWaiting<A extends { tool: string; args: Record<string, unknown> }>(registry: ToolRegistry, actions: A[], waiting: Set<string>): { fresh: A[]; skipped: A[] } {
+  const fresh: A[] = [];
+  const skipped: A[] = [];
+  for (const a of actions) {
+    const k = pendingKeyOf(registry, a.tool, a.args);
+    if (k !== null && waiting.has(k)) {
+      skipped.push(a);
+      continue;
+    }
+    if (k !== null) waiting.add(k);
+    fresh.push(a);
+  }
+  return { fresh, skipped };
+}
+
 /**
  * A model's arguments with every key it may not set removed (ToolDef.modelSchema).
  * Invalid args keep only the model's own keys, so the stored row stays honest

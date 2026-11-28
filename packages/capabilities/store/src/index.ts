@@ -189,6 +189,8 @@ export function createStoreCapability(cfgDeps: StoreCapabilityDeps): Capability 
         schema: productSchema,
         modelSchema: productModelSchema,
         sideEffect: "shop",
+        // One waiting button per AH product per chat.
+        pendingKey: (a) => (Number.isInteger(Number(a.id)) && Number(a.id) > 0 ? `ah:${Number(a.id)}` : null),
         async handler(args, ctx) {
           const ah = await requireMember(ctx);
           const productId = Number(args.id);

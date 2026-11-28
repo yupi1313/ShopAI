@@ -8,9 +8,9 @@ import {
   type ChatMessage,
   type ZagiClient,
 } from "@shopai/llm";
-import { and, eq, llmCalls, pendingActions, type Db, type StoredTurn } from "@shopai/db";
+import { and, eq, gt, llmCalls, pendingActions, type Db, type StoredTurn } from "@shopai/db";
 import type { Capability, Logger, ToolContext } from "./types.js";
-import { ToolRegistry, argsFromModel, compactJson, expandShopCall, type ToolExecution } from "./tools.js";
+import { ToolRegistry, argsFromModel, compactJson, expandShopCall, pendingKeyOf, splitAlreadyWaiting, type ToolExecution } from "./tools.js";
 import { appendTurns, loadTurns } from "./memory.js";
 import { OVERHEARD_RULE, settleReply } from "./reply.js";
 
@@ -92,6 +92,8 @@ export class Agent {
     let finalText = "";
     let failed = false;
     let rounds = 0;
+    // pendingKeys of shop actions still waiting for a tap in this chat (loaded on first use).
+    let waiting: Set<string> | undefined;
 
     for (; rounds < MAX_TOOL_ROUNDS; rounds++) {
       let res;
@@ -130,8 +132,11 @@ export class Agent {
         const tool = this.registry.get(call.name);
         if (tool?.sideEffect === "shop") {
           const parsed = argsFromModel(tool, safeParseArgs(call.arguments));
+          waiting ??= await this.waitingKeys(ctx);
           const expanded = await expandShopCall(this.registry, tool, parsed, ctx);
           if (expanded) {
+            const { fresh, skipped } = splitAlreadyWaiting(this.registry, expanded.actions, waiting);
+            expanded.actions = fresh;
             for (const a of expanded.actions) {
               const [row] = await db
                 .insert(pendingActions)
@@ -147,10 +152,21 @@ export class Agent {
                 ...(expanded.note && typeof expanded.note === "object" ? (expanded.note as Record<string, unknown>) : {}),
                 status: expanded.actions.length ? "awaiting_human_confirmation" : "nothing_to_queue",
                 queued: expanded.actions.length,
+                ...(skipped.length ? { alreadyWaiting: skipped.length, alreadyWaitingNote: "These products already have a button waiting from an earlier message; they were not offered again." } : {}),
                 instruction: expanded.actions.length
                   ? "Each product got its own button (with photo) under your message; a family member taps them or 'add all'. Tell the user what you proposed, and the items that need a choice or were not found."
                   : "No confident matches were queued. Tell the user, list the items that need a choice (with options) or were not found, and offer basket_add for their pick.",
               }),
+            });
+            toolsUsed.push(call.name);
+            continue;
+          }
+          if (splitAlreadyWaiting(this.registry, [{ tool: call.name, args: parsed }], waiting).skipped.length) {
+            messages.push({
+              role: "tool",
+              tool_call_id: call.id,
+              name: call.name,
+              content: JSON.stringify({ status: "already_waiting", note: "This product already has a button waiting from an earlier message; it was not offered again. Do not list it as new." }),
             });
             toolsUsed.push(call.name);
             continue;
@@ -226,6 +242,20 @@ export class Agent {
     await appendTurns(db, ctx.household.id, ctx.chatKey, newTurns);
 
     return { text: settled.text, silent: settled.silent, toolsUsed, executions, pending, rounds: rounds + 1 };
+  }
+
+  /** Keys of this chat's shop actions that still wait for a tap and have not expired. */
+  private async waitingKeys(ctx: ToolContext): Promise<Set<string>> {
+    const rows = await this.deps.db
+      .select({ tool: pendingActions.tool, args: pendingActions.args })
+      .from(pendingActions)
+      .where(and(eq(pendingActions.chatKey, ctx.chatKey), eq(pendingActions.status, "pending"), gt(pendingActions.expiresAt, ctx.now)));
+    const keys = new Set<string>();
+    for (const r of rows) {
+      const k = pendingKeyOf(this.registry, r.tool, (r.args ?? {}) as Record<string, unknown>);
+      if (k !== null) keys.add(k);
+    }
+    return keys;
   }
 
   /** Run a queued shop action after a human confirmed it. Idempotent per row. */

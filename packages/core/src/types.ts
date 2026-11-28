@@ -50,6 +50,12 @@ export interface ToolDef<TArgs = unknown> {
    * `note` goes back to the model. null = queue the call as it is.
    */
   expandPending?(args: TArgs, ctx: ToolContext): Promise<PendingExpansion | null>;
+  /**
+   * Optional, for "shop" tools: what a queued call is "about" (e.g. one AH
+   * product). A call whose key already waits for a tap in the same chat is not
+   * queued again, so two messages never offer the same thing twice.
+   */
+  pendingKey?(args: Record<string, unknown>): string | null;
 }
 
 export interface PendingExpansion {
@@ -73,6 +79,7 @@ export function defineTool<S extends z.ZodType>(def: {
   sideEffect: SideEffect;
   handler(args: z.infer<S>, ctx: ToolContext): Promise<unknown>;
   expandPending?(args: z.infer<S>, ctx: ToolContext): Promise<PendingExpansion | null>;
+  pendingKey?(args: Record<string, unknown>): string | null;
 }): ToolDef<z.infer<S>> {
   return def as ToolDef<z.infer<S>>;
 }
