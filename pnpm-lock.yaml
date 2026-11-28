@@ -137,6 +137,10 @@ importers:
         version: 5.9.3
 
   packages/connectors/ah:
+    dependencies:
+      undici:
+        specifier: ^7.10.0
+        version: 7.29.1
     devDependencies:
       '@types/node':
         specifier: ^22.15.0

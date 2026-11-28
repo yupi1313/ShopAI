@@ -1,0 +1,50 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import net from "node:net";
+import { tunnelFetch } from "./transport.js";
+
+async function freePort(): Promise<number> {
+  const s = net.createServer();
+  await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
+  const port = (s.address() as net.AddressInfo).port;
+  await new Promise<void>((r) => s.close(() => r()));
+  return port;
+}
+
+test("a dead tunnel falls back to a direct request and says so", async () => {
+  const port = await freePort();
+  const seen: string[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response("direct")) as typeof fetch;
+  try {
+    const f = tunnelFetch({ tunnel: `127.0.0.1:${port}`, onFallback: (c) => seen.push(c) });
+    const res = await f("https://api.ah.nl/x");
+    assert.equal(await res.text(), "direct");
+    assert.deepEqual(seen, ["ECONNREFUSED"]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("a live tunnel gets the connection, with no fallback", async () => {
+  let connections = 0;
+  const server = net.createServer((sock) => {
+    connections++;
+    sock.destroy(); // not a TLS peer: the request must fail, not go direct
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as net.AddressInfo).port;
+  const fallbacks: string[] = [];
+  try {
+    const f = tunnelFetch({ tunnel: `127.0.0.1:${port}`, onFallback: (c) => fallbacks.push(c) });
+    await assert.rejects(f("https://api.ah.nl/x"));
+    assert.equal(connections, 1);
+    assert.deepEqual(fallbacks, []);
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
+
+test("a malformed AH_TUNNEL is refused at startup", () => {
+  assert.throws(() => tunnelFetch({ tunnel: "nohost" }), /host:port/u);
+});

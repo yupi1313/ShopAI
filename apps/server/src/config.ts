@@ -34,6 +34,9 @@ const EnvSchema = z.object({
   // Write to the AH basket through api.ah.nl/graphql (behind the confirm
   // gate). "false" = one-tap links only, as before.
   AH_BASKET_WRITE: z.string().default("true"),
+  // host:port of a TCP forward to api.ah.nl:443 that exits at a home IP;
+  // Akamai blocks much of the server's own traffic. Unset = direct.
+  AH_TUNNEL: z.string().optional(),
   ZAGI_BASE_URL: z.string().optional(),
   ZAGI_API_KEY: z.string().optional(),
   ZAGI_MODEL: z.string().optional(),

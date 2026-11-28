@@ -1,3 +1,4 @@
+import { ahFetch } from "./transport.js";
 import {
   AhAuthExpiredError,
   AhError,
@@ -121,7 +122,7 @@ async function postJson(fetchImpl: FetchImpl, path: string, body: unknown, timeo
 }
 
 /** Get a fresh anonymous token (search + product detail only). */
-export async function anonymousToken(fetchImpl: FetchImpl = fetch): Promise<AhTokens> {
+export async function anonymousToken(fetchImpl: FetchImpl = ahFetch): Promise<AhTokens> {
   const res = await postJson(fetchImpl, `${AUTH_BASE}/token/anonymous`, { clientId: CLIENT_ID });
   const text = await res.text();
   if (!res.ok) throw new AhError(res.status, "/auth/token/anonymous", text);
@@ -129,14 +130,14 @@ export async function anonymousToken(fetchImpl: FetchImpl = fetch): Promise<AhTo
 }
 
 /** Exchange the OAuth `code` (from appie://login-exit?code=...) for member tokens. */
-export async function exchangeCode(code: string, fetchImpl: FetchImpl = fetch): Promise<AhTokens> {
+export async function exchangeCode(code: string, fetchImpl: FetchImpl = ahFetch): Promise<AhTokens> {
   const res = await postJson(fetchImpl, `${AUTH_BASE}/token`, { clientId: CLIENT_ID, code });
   const text = await res.text();
   if (!res.ok) throw new AhError(res.status, "/auth/token", text);
   return toTokens(JSON.parse(text) as RawToken, true);
 }
 
-export async function refreshTokens(refreshToken: string, fetchImpl: FetchImpl = fetch): Promise<AhTokens> {
+export async function refreshTokens(refreshToken: string, fetchImpl: FetchImpl = ahFetch): Promise<AhTokens> {
   const res = await postJson(fetchImpl, `${AUTH_BASE}/token/refresh`, { clientId: CLIENT_ID, refreshToken });
   const text = await res.text();
   if (!res.ok) throw new AhError(res.status, "/auth/token/refresh", text);
@@ -202,7 +203,7 @@ export interface TokenSource {
 export class AhClient {
   constructor(
     private readonly tokens: TokenSource,
-    private readonly fetchImpl: FetchImpl = fetch,
+    private readonly fetchImpl: FetchImpl = ahFetch,
   ) {}
 
   private async authGet(path: string, timeoutMs = 20_000): Promise<Response> {

@@ -14,3 +14,4 @@ export {
   extractCode,
   type TokenSource,
 } from "./client.js";
+export { ahFetch, setAhTunnel, tunnelFetch, type TunnelOptions } from "./transport.js";

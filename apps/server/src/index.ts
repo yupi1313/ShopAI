@@ -4,6 +4,7 @@ import { Agent } from "@shopai/core";
 import { groceryCapability } from "@shopai/capability-grocery";
 import { createStoreCapability, startPurchaseSync } from "@shopai/capability-store";
 import { createWebCapability } from "@shopai/capability-web";
+import { setAhTunnel } from "@shopai/connector-ah";
 import { loadConfig } from "./config.js";
 import { createLogger } from "./logger.js";
 import { ensureAdmin, ensureHousehold } from "./bootstrap.js";
@@ -29,6 +30,18 @@ async function main(): Promise<void> {
   const zagiCfg = zagiConfigFromEnv();
   const llm = zagiCfg ? createZagiClient(zagiCfg) : null;
   const capabilities = [groceryCapability];
+  if (cfg.AH_TUNNEL) {
+    let lastWarn = 0;
+    setAhTunnel({
+      tunnel: cfg.AH_TUNNEL,
+      onFallback: (code) => {
+        if (Date.now() - lastWarn < 60_000) return;
+        lastWarn = Date.now();
+        log.warn({ tunnel: cfg.AH_TUNNEL, code }, "AH tunnel unreachable, going direct");
+      },
+    });
+    log.info({ tunnel: cfg.AH_TUNNEL }, "AH traffic goes through the tunnel");
+  }
   if (cfg.SESSION_SECRET) {
     capabilities.push(createStoreCapability({ sessionSecret: cfg.SESSION_SECRET, llm, basketWrite: cfg.ahBasketWrite }));
     log.info({ basketWrite: cfg.ahBasketWrite }, "Albert Heijn store capability ready");

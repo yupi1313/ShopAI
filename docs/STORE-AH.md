@@ -211,3 +211,19 @@ basket) are verified live; semantics (absolute quantities, multi-item,
 0 = remove) verified on an anonymous basket; `basket_add`, `basket_remove`,
 `basket_clear` and `basket_fill_from_list` sit behind the confirm gate.
 Receipts path still unknown.
+
+## Egress through the home IP (2026-11-28)
+
+Akamai in front of api.ah.nl refuses a large share of the server's requests
+(datacenter IP): a sample of 12 token calls at one per 3 s gave 5 × 403, a burst
+of 28 parallel searches gave 100 % 403 (2026-11-21, 2026-11-27). The basement
+host (home IP) got 10/10. So the server can send all AH traffic through a TCP
+forward that exits at home:
+
+- basement: `ah-tunnel.service` runs `ssh -N -R 172.19.0.1:18443:api.ah.nl:443 ahtunnel@<box>`
+  (`deploy/ah-tunnel/basement-setup.sh`);
+- box: user `ahtunnel` may only listen on that one address (`permitlisten`, no shell),
+  ufw lets the `shopai` docker network reach it (`deploy/ah-tunnel/shopai-setup.sh`);
+- server: `AH_TUNNEL=172.19.0.1:18443` makes `@shopai/connector-ah` dial the tunnel
+  and run TLS to api.ah.nl through it (`src/transport.ts`). If the tunnel is down
+  (connection refused / timeout) the request goes direct and a warning is logged.
