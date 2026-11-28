@@ -33,7 +33,7 @@ import type { AppConfig } from "./../config.js";
 import type { AppLogger } from "./../logger.js";
 import { pickLang, t, type Lang } from "./../i18n.js";
 import { listKeyboard } from "./keyboard.js";
-import { NOOP, STATUS_CB, STATUS_EMPTY, albumChunks, photoCaption, productLabel, blockOfPending, blockOfProduct, blockRows, cbOf, infoOf, rewriteRows, statusText, wrapLabel, type KeyboardRow } from "./basket-keyboard.js";
+import { NOOP, STATUS_CB, STATUS_EMPTY, albumChunks, pendingPages, photoCaption, productLabel, blockOfPending, blockOfProduct, blockRows, cbOf, infoOf, rewriteRows, statusText, wrapLabel, type KeyboardRow } from "./basket-keyboard.js";
 import { reloadHousehold } from "./../bootstrap.js";
 import { handleStoreCommand, maybeConsumeCode, type StoreLoginDeps } from "./store.js";
 
@@ -473,12 +473,16 @@ export function createBot(deps: BotDeps): Bot<BotContext> {
         }
         const replyOpts = isPrivate ? {} : { reply_parameters: { message_id: ctx.message.message_id } };
         const chunks = chunkText(out.text, 4000);
-        const pendingKb = await pendingKeyboard(db, out.pending);
+        const pages = pendingPages(out.pending);
+        const keyboards = await Promise.all(pages.map((pg) => pendingKeyboard(db, pg.items, pg.first)));
         await sendPendingAlbum(ctx, db, out.pending, replyOpts, log);
         for (let i = 0; i < chunks.length; i++) {
-          const lastChunk = i === chunks.length - 1;
-          const kb = lastChunk ? pendingKb : undefined;
-          await ctx.reply(chunks[i]!, { ...replyOpts, ...(kb ? { reply_markup: kb } : {}) });
+          const kb = i === chunks.length - 1 ? keyboards[0] : undefined;
+          await replyKeepingText(ctx, chunks[i]!, replyOpts, kb, log);
+        }
+        for (let i = 1; i < pages.length; i++) {
+          const pg = pages[i]!;
+          await replyKeepingText(ctx, pg.first <= pg.last ? `Товары ${pg.first}–${pg.last}:` : "Ещё:", replyOpts, keyboards[i], log);
         }
         if (out.pending.length === 0 && out.toolsUsed.some((n) => LIST_MUTATING_TOOLS.has(n))) {
           await renderList(ctx, "send");
@@ -549,7 +553,7 @@ async function productPrices(db: Db, ids: number[]): Promise<Map<number, number 
  * rows, "✅ Add ×qty — €price", then ➕ ➖ ✖), an "Add all" row when there are
  * several, and a status row that later shows the running basket total.
  */
-async function pendingKeyboard(db: Db, pending: Array<{ id: string; tool: string; args: Record<string, unknown> }>): Promise<InlineKeyboard | undefined> {
+async function pendingKeyboard(db: Db, pending: Array<{ id: string; tool: string; args: Record<string, unknown> }>, firstNumber = 1): Promise<InlineKeyboard | undefined> {
   if (pending.length === 0) return undefined;
   const addIds = pending.filter((p) => p.tool === "basket_add").map((p) => Number(p.args.id)).filter((n) => Number.isInteger(n) && n > 0);
   const [titles, prices] = await Promise.all([productTitles(db, addIds), productPrices(db, addIds)]);
@@ -563,7 +567,8 @@ async function pendingKeyboard(db: Db, pending: Array<{ id: string; tool: string
       const qty = typeof p.args.qty === "number" && p.args.qty > 0 ? p.args.qty : 1;
       const title = titles.get(id) ?? `AH #${String(p.args.id)}`;
       const price = prices.get(id) ?? null;
-      for (const row of wrapLabel(productLabel(adds, title))) kb.text(row, confirm).row();
+      // At most two title rows: the markup has a size limit (see pendingPages).
+      for (const row of wrapLabel(productLabel(firstNumber + adds - 1, title)).slice(0, 2)) kb.text(row, confirm).row();
       for (const row of blockRows("pending", { qty, unit: price, pendingId: p.id })) {
         for (const b of row) kb.text(b.text, b.callback_data);
         kb.row();
@@ -579,6 +584,22 @@ async function pendingKeyboard(db: Db, pending: Array<{ id: string; tool: string
   // Status row: present from the start so updating it never changes the row count.
   kb.text(STATUS_EMPTY, STATUS_CB).row();
   return kb;
+}
+
+/** Send text with a keyboard; if Telegram refuses the keyboard, the text still goes out, with a note. */
+async function replyKeepingText(ctx: BotContext, text: string, replyOpts: object, kb: InlineKeyboard | undefined, log: AppLogger): Promise<void> {
+  if (!kb) {
+    await ctx.reply(text, replyOpts);
+    return;
+  }
+  try {
+    await ctx.reply(text, { ...replyOpts, reply_markup: kb });
+  } catch (err) {
+    // Only Telegram refusing the keyboard itself; anything else (429, network) is not ours to paper over.
+    if (!(err instanceof GrammyError && err.error_code === 400 && /reply markup/iu.test(err.description))) throw err;
+    log.error({ err }, "reply with keyboard refused; sending the text alone");
+    await ctx.reply(`${text}\n\n⚠ Кнопки к этому сообщению Telegram не принял. Попроси меня предложить товары заново.`, replyOpts);
+  }
 }
 
 /**

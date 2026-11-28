@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { STATUS_CB, STATUS_EMPTY, albumChunks, blockOfPending, blockOfProduct, blockRows, infoOf, photoCaption, rewriteRows, type KeyboardRow } from "./basket-keyboard.js";
+import { STATUS_CB, STATUS_EMPTY, albumChunks, pendingPages, blockOfPending, blockOfProduct, blockRows, infoOf, photoCaption, rewriteRows, type KeyboardRow } from "./basket-keyboard.js";
 
 const title = (text: string, cb: string): KeyboardRow => [{ text, callback_data: cb }];
 
@@ -43,4 +43,15 @@ test("albums hold at most 10 photos and never end with a lone one", () => {
   assert.deepEqual(sizes(11), [9, 2]);
   assert.deepEqual(sizes(23), [10, 10, 3]);
   assert.deepEqual(albumChunks([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]).flat(), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+});
+
+test("a long confirm list is cut into pages of at most 8, numbered on", () => {
+  const add = (n: number) => Array.from({ length: n }, () => ({ tool: "basket_add" }));
+  const pages = pendingPages(add(23));
+  assert.deepEqual(pages.map((p) => [p.items.length, p.first, p.last]), [[8, 1, 8], [8, 9, 16], [7, 17, 23]]);
+  assert.deepEqual(pendingPages(add(8)).map((p) => p.items.length), [8]);
+  assert.deepEqual(pendingPages([]), []);
+  // A non-add action takes a place on the page but no list number.
+  const mixed = pendingPages([{ tool: "basket_clear" }, ...add(8)]);
+  assert.deepEqual(mixed.map((p) => [p.items.length, p.first, p.last]), [[8, 1, 7], [1, 8, 8]]);
 });

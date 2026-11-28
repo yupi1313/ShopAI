@@ -170,3 +170,31 @@ export function albumChunks<T>(items: T[]): T[][] {
   if (last && prev && last.length === 1) last.unshift(prev.pop()!);
   return out;
 }
+
+/**
+ * Telegram refuses a reply markup of 100+ buttons ("reply markup is too long":
+ * 23 products = exactly 100 buttons on 2026-11-28; 9 = 41 went through). So a
+ * confirm list is cut into pages of at most `perPage` products, each its own
+ * message with its own "Добавить всё". With titles capped at two rows a page
+ * holds at most 8 × (2 + 1 + 3) + 2 = 50 buttons. `first` is the list number
+ * of the page's first product.
+ */
+export const PRODUCTS_PER_MESSAGE = 8;
+
+export function pendingPages<T extends { tool: string }>(pending: T[], perPage = PRODUCTS_PER_MESSAGE): Array<{ items: T[]; first: number; last: number }> {
+  const pages: Array<{ items: T[]; first: number; last: number }> = [];
+  let cur: T[] = [];
+  let adds = 0;
+  let first = 1;
+  for (const p of pending) {
+    if (cur.length >= perPage) {
+      pages.push({ items: cur, first, last: adds });
+      cur = [];
+      first = adds + 1;
+    }
+    cur.push(p);
+    if (p.tool === "basket_add") adds++;
+  }
+  if (cur.length) pages.push({ items: cur, first, last: adds });
+  return pages;
+}
