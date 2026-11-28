@@ -10,7 +10,7 @@ import {
 } from "@shopai/llm";
 import { and, eq, llmCalls, pendingActions, type Db, type StoredTurn } from "@shopai/db";
 import type { Capability, Logger, ToolContext } from "./types.js";
-import { ToolRegistry, compactJson, type ToolExecution } from "./tools.js";
+import { ToolRegistry, compactJson, expandShopCall, type ToolExecution } from "./tools.js";
 import { appendTurns, loadTurns } from "./memory.js";
 import { OVERHEARD_RULE, settleReply } from "./reply.js";
 
@@ -130,6 +130,31 @@ export class Agent {
         const tool = this.registry.get(call.name);
         if (tool?.sideEffect === "shop") {
           const parsed = safeParseArgs(call.arguments);
+          const expanded = await expandShopCall(this.registry, tool, parsed, ctx);
+          if (expanded) {
+            for (const a of expanded.actions) {
+              const [row] = await db
+                .insert(pendingActions)
+                .values({ chatKey: ctx.chatKey, memberId: ctx.member.id, tool: a.tool, args: a.args, expiresAt: new Date(ctx.now.getTime() + PENDING_ACTION_TTL_MS) })
+                .returning({ id: pendingActions.id });
+              if (row) pending.push({ id: row.id, tool: a.tool, args: a.args });
+            }
+            messages.push({
+              role: "tool",
+              tool_call_id: call.id,
+              name: call.name,
+              content: compactJson({
+                status: expanded.actions.length ? "awaiting_human_confirmation" : "nothing_to_queue",
+                queued: expanded.actions.length,
+                note: expanded.actions.length
+                  ? "Each product got its own button (with photo) under your message; a family member taps them or 'add all'. Tell the user what you proposed."
+                  : "Nothing could be queued.",
+                ...(expanded.note && typeof expanded.note === "object" ? (expanded.note as Record<string, unknown>) : {}),
+              }),
+            });
+            toolsUsed.push(call.name);
+            continue;
+          }
           const [row] = await db
             .insert(pendingActions)
             .values({

@@ -37,6 +37,18 @@ export interface ToolDef<TArgs = unknown> {
    */
   sideEffect: SideEffect;
   handler(args: TArgs, ctx: ToolContext): Promise<unknown>;
+  /**
+   * Optional, for "shop" tools: when the model calls the tool, queue these
+   * finer-grained actions instead of the call itself (read-only work only),
+   * so the user confirms what will actually happen, one item at a time.
+   * `note` goes back to the model. null = queue the call as it is.
+   */
+  expandPending?(args: TArgs, ctx: ToolContext): Promise<PendingExpansion | null>;
+}
+
+export interface PendingExpansion {
+  actions: Array<{ tool: string; args: Record<string, unknown> }>;
+  note?: unknown;
 }
 
 export interface Capability {
@@ -53,6 +65,7 @@ export function defineTool<S extends z.ZodType>(def: {
   schema: S;
   sideEffect: SideEffect;
   handler(args: z.infer<S>, ctx: ToolContext): Promise<unknown>;
+  expandPending?(args: z.infer<S>, ctx: ToolContext): Promise<PendingExpansion | null>;
 }): ToolDef<z.infer<S>> {
   return def as ToolDef<z.infer<S>>;
 }

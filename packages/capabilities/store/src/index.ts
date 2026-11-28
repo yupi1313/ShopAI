@@ -170,7 +170,14 @@ export function createStoreCapability(cfgDeps: StoreCapabilityDeps): Capability 
     },
   });
 
-  const productSchema = z.object({ id: z.union([z.string(), z.number()]), qty: z.number().int().min(1).max(99).optional() });
+  const productSchema = z.object({
+    id: z.union([z.string(), z.number()]),
+    qty: z.number().int().min(1).max(99).optional(),
+    // Set when basket_fill_from_list is broken into one button per product:
+    // the list item to mark in_basket once added, and the alias to remember.
+    listItemId: z.number().int().positive().optional(),
+    alias: z.object({ name: z.string(), source: z.enum(["order", "llm"]) }).optional(),
+  });
 
   const basketAdd = write
     ? defineTool({
@@ -192,6 +199,11 @@ export function createStoreCapability(cfgDeps: StoreCapabilityDeps): Capability 
           const nowQty = basket.items.find((i) => i.productId === productId)?.quantity ?? existing + qty;
           const title = p?.title ?? `product ${productId}`;
           const changes: BasketChange[] = [{ productId, title, delta: qty, now: nowQty, price: p?.price ?? null }];
+          if (args.listItemId) {
+            const list = await getActiveList(ctx.db, ctx.household.id);
+            await setStatus(ctx.db, list.id, [args.listItemId], "in_basket").catch(() => {});
+          }
+          if (args.alias) await rememberAlias(ctx.db, ctx.household.id, args.alias.name, String(productId), args.alias.source).catch(() => {});
           return {
             added: title,
             qty,
@@ -238,9 +250,33 @@ export function createStoreCapability(cfgDeps: StoreCapabilityDeps): Capability 
     ? defineTool({
         name: "basket_fill_from_list",
         description:
-          "Put every confidently matched open shopping-list item into the family's Albert Heijn basket and mark those items in_basket. The user taps one button to apply; afterwards each added line gets a remove button. Items needing a choice or not found are reported back. Use basket_plan first when the user wants to see the picks before applying.",
+          "Match every open shopping-list item to an Albert Heijn product and queue each confident match as its own button under your reply (photo, title, quantity, price; \"add all\" applies them together); once added, the item is marked in_basket. The result lists the picks, the items that need a choice and the ones not found: tell the user. No need to call basket_plan first.",
         schema: z.object({}),
         sideEffect: "shop",
+        // Queued as one basket_add per matched item, so the family sees each
+        // product (photo, price) and confirms them one by one or all at once.
+        async expandPending(_args, ctx) {
+          const ah = await requireMember(ctx);
+          const list = await getActiveList(ctx.db, ctx.household.id);
+          const plan = await planFill(matcherDeps(ctx), ah, ctx.household.id, list.id);
+          return {
+            actions: plan.picks.map((p) => ({
+              tool: "basket_add",
+              args: {
+                id: Number(p.product.id),
+                qty: p.qty,
+                listItemId: p.item.id,
+                ...(p.via === "llm" || p.via === "previously_bought" ? { alias: { name: p.item.nameRaw, source: p.via === "previously_bought" ? "order" : "llm" } } : {}),
+              },
+            })),
+            note: {
+              picks: plan.picks.map((p) => `${p.item.nameRaw} → ${p.product.title} ×${p.qty} (${money(p.product.price)})`),
+              needChoice: plan.choices.map((c) => ({ item: c.item.nameRaw, options: c.candidates.slice(0, 3).map((o) => ({ id: o.id, title: o.title, price: money(o.price) })) })),
+              notFound: plan.notFound.map((i) => i.nameRaw),
+              estimate: money(plan.picks.reduce((sum, p) => sum + (p.product.price ?? 0) * p.qty, 0)),
+            },
+          };
+        },
         async handler(_args, ctx) {
           const ah = await requireMember(ctx);
           const list = await getActiveList(ctx.db, ctx.household.id);

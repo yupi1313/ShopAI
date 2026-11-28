@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { ToolSpec } from "@shopai/llm";
-import type { Capability, ToolContext, ToolDef } from "./types.js";
+import type { Capability, PendingExpansion, ToolContext, ToolDef } from "./types.js";
 
 export interface ToolExecution {
   name: string;
@@ -92,4 +92,23 @@ export function compactJson(value: unknown, maxChars = 6000): string {
   }
   if (s.length <= maxChars) return s;
   return `${s.slice(0, maxChars)}…(truncated ${s.length - maxChars} chars)`;
+}
+
+/**
+ * A shop tool's finer-grained actions (ToolDef.expandPending), or null to
+ * queue the call itself: no expander, invalid args, expander said null, or it
+ * failed. Only shop tools of this registry may be queued.
+ */
+export async function expandShopCall(registry: ToolRegistry, tool: ToolDef<unknown>, args: Record<string, unknown>, ctx: ToolContext): Promise<PendingExpansion | null> {
+  if (!tool.expandPending) return null;
+  const check = tool.schema.safeParse(args);
+  if (!check.success) return null;
+  try {
+    const out = await tool.expandPending(check.data, ctx);
+    if (!out) return null;
+    return { ...out, actions: out.actions.filter((a) => registry.get(a.tool)?.sideEffect === "shop") };
+  } catch (err) {
+    ctx.log.warn({ err, tool: tool.name }, "expanding a shop action failed; queueing it whole");
+    return null;
+  }
 }
