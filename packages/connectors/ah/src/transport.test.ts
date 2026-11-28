@@ -48,3 +48,24 @@ test("a live tunnel gets the connection, with no fallback", async () => {
 test("a malformed AH_TUNNEL is refused at startup", () => {
   assert.throws(() => tunnelFetch({ tunnel: "nohost" }), /host:port/u);
 });
+
+test("ahFetch keeps at most AH_MAX_IN_FLIGHT requests open", async () => {
+  const { ahFetch, AH_MAX_IN_FLIGHT } = await import("./transport.js");
+  const realFetch = globalThis.fetch;
+  let open = 0;
+  let peak = 0;
+  globalThis.fetch = (async () => {
+    open++;
+    peak = Math.max(peak, open);
+    await new Promise((r) => setTimeout(r, 10));
+    open--;
+    return new Response("ok");
+  }) as typeof fetch;
+  try {
+    const all = await Promise.all(Array.from({ length: 20 }, () => ahFetch("https://api.ah.nl/x")));
+    assert.equal(all.length, 20);
+    assert.equal(peak, AH_MAX_IN_FLIGHT);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

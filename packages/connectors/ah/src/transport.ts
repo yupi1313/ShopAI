@@ -13,8 +13,29 @@ type FetchImpl = typeof fetch;
  */
 let current: FetchImpl = (input, init) => fetch(input, init);
 
+/**
+ * At most this many AH requests in flight. The agent fires a store_search per
+ * item in parallel (28 in one second on 2026-11-27), and through the tunnel
+ * that burst would come from the family's home IP, which their own AH app uses.
+ */
+export const AH_MAX_IN_FLIGHT = 4;
+let inFlight = 0;
+const waiting: Array<() => void> = [];
+
+async function limited<T>(run: () => Promise<T>): Promise<T> {
+  if (inFlight >= AH_MAX_IN_FLIGHT) await new Promise<void>((r) => waiting.push(r));
+  else inFlight++;
+  try {
+    return await run();
+  } finally {
+    const next = waiting.shift();
+    if (next) next(); // hand the slot over
+    else inFlight--;
+  }
+}
+
 /** Every AhClient and token call that is not handed its own fetch uses this. */
-export const ahFetch: FetchImpl = (input, init) => current(input, init);
+export const ahFetch: FetchImpl = (input, init) => limited(() => current(input, init));
 
 /** Errors that mean the tunnel was not reached at all, so nothing was sent to AH. */
 const UNREACHED = new Set(["ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH", "UND_ERR_CONNECT_TIMEOUT"]);
