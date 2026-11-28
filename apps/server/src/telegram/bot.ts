@@ -295,7 +295,8 @@ export function createBot(deps: BotDeps): Bot<BotContext> {
   // it keeps that shape across states, so the buttons below never move.
 
   bot.callbackQuery(/^noop(?::.*)?$/u, async (ctx) => {
-    await ctx.answerCallbackQuery().catch(() => {});
+    const status = ctx.callbackQuery.data === STATUS_CB;
+    await ctx.answerCallbackQuery(status ? { text: "Это итог корзины AH, не кнопка. Добавляй ✅ у товара или «Add all»." } : undefined).catch(() => {});
   });
 
   /** Confirm all still-pending products of this message in one tap. */
@@ -660,7 +661,7 @@ function rewriteRows(rows: KeyboardRow[], matches: (cb: string) => boolean, bloc
     if (i === infoIdx) return block[0]!;
     if (i === actionIdx) return block[1]!;
     if (hit.includes(i)) return row.map((b) => ({ text: b.text, callback_data: titleCb }));
-    if (basketTotal && row.some((b) => cbOf(b) === STATUS_CB)) return [{ text: `🧺 AH basket now: ${basketTotal}`, callback_data: STATUS_CB }];
+    if (basketTotal && row.some((b) => cbOf(b) === STATUS_CB)) return [{ text: `🧺 Корзина AH сейчас: ${basketTotal}`, callback_data: STATUS_CB }];
     return row;
   });
 }
@@ -698,7 +699,7 @@ async function pendingKeyboard(db: Db, pending: Array<{ id: string; tool: string
   }
   if (adds > 1) kb.text(`✅ Add all (${adds})`, "pa:all").row();
   // Status row: present from the start so updating it never changes the row count.
-  kb.text("🧺 Tap ✅ to put it in the AH basket", STATUS_CB).row();
+  kb.text("🧺 Корзина AH: пока ничего не добавлено", STATUS_CB).row();
   return kb;
 }
 
@@ -717,7 +718,7 @@ function removeKeyboard(result: unknown): InlineKeyboard | undefined {
       kb.row();
     }
   }
-  kb.text(typeof r.basketTotal === "string" ? `🧺 AH basket now: ${r.basketTotal}` : "🧺 AH basket", STATUS_CB).row();
+  kb.text(typeof r.basketTotal === "string" ? `🧺 Корзина AH сейчас: ${r.basketTotal}` : "🧺 Корзина AH", STATUS_CB).row();
   return kb;
 }
 
