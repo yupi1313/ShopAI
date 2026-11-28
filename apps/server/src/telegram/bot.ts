@@ -608,7 +608,8 @@ async function sendPendingAlbum(
       adds.map(async (p, i) => {
         const row = byId.get(Number(p.args.id));
         if (!row?.imageUrl) return null;
-        const image = await productImage(row.imageUrl);
+        // Measured 0.1–0.4 s for 10 in parallel; 2 s caps how long a stuck CDN delays the list.
+        const image = await productImage(row.imageUrl, { timeoutMs: 2_000 });
         if (!image) return null;
         const qty = typeof p.args.qty === "number" && p.args.qty > 0 ? p.args.qty : 1;
         const caption = photoCaption(i + 1, row.title, qty, row.price === null ? null : Number(row.price));
