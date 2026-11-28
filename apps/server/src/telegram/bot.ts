@@ -26,12 +26,14 @@ import {
   setStatus,
   touchStaples,
 } from "@shopai/capability-grocery";
-import { InlineKeyboard } from "grammy";
+import { InlineKeyboard, InputFile, InputMediaBuilder } from "grammy";
+import { productImage } from "@shopai/connector-ah";
 import type { InlineKeyboardButton } from "grammy/types";
 import type { AppConfig } from "./../config.js";
 import type { AppLogger } from "./../logger.js";
 import { pickLang, t, type Lang } from "./../i18n.js";
 import { listKeyboard } from "./keyboard.js";
+import { NOOP, STATUS_CB, STATUS_EMPTY, albumChunks, photoCaption, productLabel, blockOfPending, blockOfProduct, blockRows, cbOf, infoOf, rewriteRows, statusText, wrapLabel, type KeyboardRow } from "./basket-keyboard.js";
 import { reloadHousehold } from "./../bootstrap.js";
 import { handleStoreCommand, maybeConsumeCode, type StoreLoginDeps } from "./store.js";
 
@@ -50,10 +52,6 @@ export interface BotDeps {
 
 const REFUSAL_COOLDOWN_MS = 60 * 60 * 1000;
 
-/** Callback data of buttons that only carry text. */
-const NOOP = "noop";
-/** The bottom row of a basket keyboard: shows the running basket total. */
-const STATUS_CB = "noop:status";
 
 export function createBot(deps: BotDeps): Bot<BotContext> {
   const { cfg, db, log } = deps;
@@ -296,7 +294,7 @@ export function createBot(deps: BotDeps): Bot<BotContext> {
 
   bot.callbackQuery(/^noop(?::.*)?$/u, async (ctx) => {
     const status = ctx.callbackQuery.data === STATUS_CB;
-    await ctx.answerCallbackQuery(status ? { text: "Это итог корзины AH, не кнопка. Добавляй ✅ у товара или «Add all»." } : undefined).catch(() => {});
+    await ctx.answerCallbackQuery(status ? { text: "Это итог корзины AH, не кнопка. Добавляй ✅ у товара или «Добавить всё»." } : undefined).catch(() => {});
   });
 
   /** Confirm all still-pending products of this message in one tap. */
@@ -325,9 +323,9 @@ export function createBot(deps: BotDeps): Bot<BotContext> {
         log.error({ err, id }, "add-all: confirm failed");
       }
     }
-    rows = rows.map((row) => (row.some((b) => cbOf(b) === "pa:all") ? [{ text: added ? `✔ Added ${added}` : "✔ Nothing left to add", callback_data: NOOP }] : row));
+    rows = rows.map((row) => (row.some((b) => cbOf(b) === "pa:all") ? [{ text: added ? `✔ Добавлено: ${added}` : "✔ Добавлять больше нечего", callback_data: NOOP }] : row));
     await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: rows } }).catch(() => {});
-    await ctx.answerCallbackQuery({ text: `Added ${added} product${added === 1 ? "" : "s"}${total ? `. Basket ${total}` : ""}` }).catch(() => {});
+    await ctx.answerCallbackQuery({ text: `Добавлено товаров: ${added}${total ? `. Корзина ${total}` : ""}` }).catch(() => {});
   });
 
   // One queued product: c = confirm, x = skip, m = one more, l = one less.
@@ -345,7 +343,7 @@ export function createBot(deps: BotDeps): Bot<BotContext> {
     if (kind === "m" || kind === "l") {
       const args = await pendingArgs(id);
       if (!args) {
-        await ctx.answerCallbackQuery({ text: "Already handled" }).catch(() => {});
+        await ctx.answerCallbackQuery({ text: "Уже сделано" }).catch(() => {});
         return;
       }
       const qty = Math.max(1, Math.min(99, info.qty + (kind === "m" ? 1 : -1)));
@@ -360,7 +358,7 @@ export function createBot(deps: BotDeps): Bot<BotContext> {
       const args = await pendingArgs(id);
       const pid = Number(args?.id);
       await edit(ctx, rewriteRows(rows, mine, blockRows("skipped", { ...info, pid: Number.isInteger(pid) && pid > 0 ? pid : undefined }), NOOP));
-      await ctx.answerCallbackQuery({ text: cancelled ? "Skipped" : "Already handled" }).catch(() => {});
+      await ctx.answerCallbackQuery({ text: cancelled ? "Пропущено" : "Уже сделано" }).catch(() => {});
       return;
     }
 
@@ -371,23 +369,23 @@ export function createBot(deps: BotDeps): Bot<BotContext> {
       const change = Array.isArray(r.changes) ? (r.changes as BasketChange[])[0] : undefined;
       if (!res.ok) {
         await edit(ctx, rewriteRows(rows, mine, blockRows("failed", { ...info, reason: res.reason ?? "failed" }), NOOP));
-        await ctx.answerCallbackQuery({ text: `Could not do it: ${res.reason ?? "action failed"}` }).catch(() => {});
+        await ctx.answerCallbackQuery({ text: `Не получилось: ${res.reason ?? "ошибка"}` }).catch(() => {});
         return;
       }
       if (res.tool === "basket_add" && change) {
         await edit(ctx, rewriteRows(rows, mine, blockRows("in", { qty: change.delta, unit: change.price ?? null, pid: change.productId }), `noop:p:${change.productId}`, total));
-        await ctx.answerCallbackQuery({ text: `Added ×${change.delta}${total ? `. Basket ${total}` : ""}` }).catch(() => {});
+        await ctx.answerCallbackQuery({ text: `Добавлено ×${change.delta}${total ? `. Корзина ${total}` : ""}` }).catch(() => {});
         return;
       }
       // Fill / clear: one tap, one result message with per-line buttons.
       await edit(ctx, rewriteRows(rows, mine, blockRows("done", info), NOOP, total));
-      await ctx.answerCallbackQuery({ text: "Done" }).catch(() => {});
+      await ctx.answerCallbackQuery({ text: "Готово" }).catch(() => {});
       const kb = removeKeyboard(res.result);
-      await ctx.reply(`✅ ${summariseShopResult(res.tool, res.result) || "Done."}`, kb ? { reply_markup: kb } : {});
+      await ctx.reply(`✅ ${summariseShopResult(res.tool, res.result) || "Готово."}`, kb ? { reply_markup: kb } : {});
       if (res.tool === "basket_fill_from_list") await renderList(ctx, "send");
     } catch (err) {
       log.error({ err, id }, "confirm failed");
-      await ctx.answerCallbackQuery({ text: "Something went wrong. Try again." }).catch(() => {});
+      await ctx.answerCallbackQuery({ text: "Что-то пошло не так. Попробуй ещё раз." }).catch(() => {});
     }
   });
 
@@ -414,11 +412,11 @@ export function createBot(deps: BotDeps): Bot<BotContext> {
       const qty = kind === "x" ? Math.max(0, info.qty - n) : (info.state === "in" ? info.qty : 0) + n;
       const next = qty > 0 ? blockRows("in", { qty, unit: info.unit, pid }) : blockRows("removed", { qty: info.qty, unit: info.unit, pid });
       await edit(ctx, rewriteRows(rows, mine, next, `noop:p:${pid}`, total));
-      const verb = kind === "x" ? `Removed ×${have - target}` : `Added ×${n}`;
-      await ctx.answerCallbackQuery({ text: `${verb}${total ? `. Basket ${total}` : ""}` }).catch(() => {});
+      const verb = kind === "x" ? `Убрано ×${have - target}` : `Добавлено ×${n}`;
+      await ctx.answerCallbackQuery({ text: `${verb}${total ? `. Корзина ${total}` : ""}` }).catch(() => {});
     } catch (err) {
       log.error({ err, pid, kind }, "basket button failed");
-      await ctx.answerCallbackQuery({ text: "Could not change the basket. Try again." }).catch(() => {});
+      await ctx.answerCallbackQuery({ text: "Не удалось изменить корзину. Попробуй ещё раз." }).catch(() => {});
     }
   });
 
@@ -476,6 +474,7 @@ export function createBot(deps: BotDeps): Bot<BotContext> {
         const replyOpts = isPrivate ? {} : { reply_parameters: { message_id: ctx.message.message_id } };
         const chunks = chunkText(out.text, 4000);
         const pendingKb = await pendingKeyboard(db, out.pending);
+        await sendPendingAlbum(ctx, db, out.pending, replyOpts, log);
         for (let i = 0; i < chunks.length; i++) {
           const lastChunk = i === chunks.length - 1;
           const kb = lastChunk ? pendingKb : undefined;
@@ -544,127 +543,6 @@ async function productPrices(db: Db, ids: number[]): Promise<Map<number, number 
   return out;
 }
 
-/**
- * Telegram never wraps button text: a full-width button on a phone shows
- * about 36 characters, then truncates. So a long title is spread over as many
- * full-width rows as it needs, every row carrying the same callback (tapping
- * any of them is the same action).
- */
-const ROW_CHARS = 34;
-
-function wrapLabel(text: string, max = ROW_CHARS): string[] {
-  const words = text.replace(/\s+/gu, " ").trim().split(" ");
-  const rows: string[] = [];
-  let cur = "";
-  for (const w of words) {
-    const word = w.length > max ? `${w.slice(0, max - 1)}…` : w;
-    if (!cur) cur = word;
-    else if (cur.length + 1 + word.length <= max) cur = `${cur} ${word}`;
-    else {
-      rows.push(cur);
-      cur = word;
-    }
-  }
-  if (cur) rows.push(cur);
-  return rows.length ? rows : [text];
-}
-
-type Btn = { text: string; callback_data: string };
-type KeyboardRow = InlineKeyboardButton[];
-type BlockState = "pending" | "in" | "removed" | "skipped" | "failed" | "done";
-
-function money(n: number): string {
-  return `€${n.toFixed(2)}`;
-}
-
-/** "×2 — €6.65 (€13.30)": the part of the info row that survives every state change. */
-function formatTail(qty: number, unit: number | null): string {
-  if (unit === null) return `×${qty}`;
-  return `×${qty} — ${money(unit)}${qty > 1 ? ` (${money(unit * qty)})` : ""}`;
-}
-
-function cbOf(b: InlineKeyboardButton): string | null {
-  return "callback_data" in b ? b.callback_data : null;
-}
-
-/** Rows of one queued product: pa:<c|x|m|l>:<pendingId>. */
-function blockOfPending(id: string): (cb: string) => boolean {
-  return (cb) => /^pa:[cxml]:/u.test(cb) && cb.slice(5) === id;
-}
-
-/** Rows of one handled product: noop:p:<pid> on the inert rows, bk:<a|x>:<pid>:<n> on the buttons. */
-function blockOfProduct(pid: number): (cb: string) => boolean {
-  return (cb) => cb === `noop:p:${pid}` || (cb.startsWith("bk:") && cb.split(":")[2] === String(pid));
-}
-
-/** Quantity, unit price and state of a block, read back from its info row. */
-function infoOf(rows: KeyboardRow[], matches: (cb: string) => boolean): { qty: number; unit: number | null; state: BlockState } {
-  const hit = rows.filter((row) => row.some((b) => matches(cbOf(b) ?? "")));
-  const infoRow = hit[hit.length - 2] ?? hit[hit.length - 1];
-  const text = infoRow?.[0]?.text ?? "";
-  const q = text.match(/×(\d+)/u);
-  const e = text.match(/€\s?(\d+(?:[.,]\d+)?)/u);
-  const state: BlockState = /^✔ In basket/u.test(text) ? "in" : /^🚫/u.test(text) ? "removed" : /^⏭/u.test(text) ? "skipped" : /^⚠/u.test(text) ? "failed" : /^✔ Done/u.test(text) ? "done" : "pending";
-  return { qty: q ? Math.max(1, Number(q[1])) : 1, unit: e ? Number(e[1]!.replace(",", ".")) : null, state };
-}
-
-/** The two bottom rows of a product block (info row + action row) for a state. */
-function blockRows(state: BlockState, o: { qty: number; unit: number | null; pid?: number; pendingId?: string; reason?: string }): Btn[][] {
-  const tail = formatTail(o.qty, o.unit);
-  const pid = o.pid;
-  switch (state) {
-    case "pending": {
-      const id = o.pendingId ?? "";
-      const actions: Btn[] = [{ text: "➕ One more", callback_data: `pa:m:${id}` }];
-      if (o.qty > 1) actions.push({ text: "➖ One less", callback_data: `pa:l:${id}` });
-      actions.push({ text: "✖ Skip", callback_data: `pa:x:${id}` });
-      return [[{ text: `✅ Add ${tail}`, callback_data: `pa:c:${id}` }], actions];
-    }
-    case "in": {
-      const actions: Btn[] = [{ text: "➕ One more", callback_data: `bk:a:${pid}:1` }];
-      if (o.qty > 1) actions.push({ text: "➖ One less", callback_data: `bk:x:${pid}:1` });
-      actions.push({ text: o.qty > 1 ? "✖ Remove all" : "✖ Remove", callback_data: `bk:x:${pid}:${o.qty}` });
-      return [[{ text: `✔ In basket ${tail}`, callback_data: pid === undefined ? NOOP : `noop:p:${pid}` }], actions];
-    }
-    case "removed":
-      return [
-        [{ text: `🚫 Removed ${tail}`, callback_data: `noop:p:${pid}` }],
-        [{ text: "↩ Add again", callback_data: `bk:a:${pid}:${o.qty}` }],
-      ];
-    case "skipped":
-      return [
-        [{ text: `⏭ Skipped ${tail}`, callback_data: pid === undefined ? NOOP : `noop:p:${pid}` }],
-        [pid === undefined ? { text: "·", callback_data: NOOP } : { text: "↩ Add", callback_data: `bk:a:${pid}:${o.qty}` }],
-      ];
-    case "failed":
-      return [
-        [{ text: `⚠ ${(o.reason ?? "failed").slice(0, 20)} ${tail}`, callback_data: pid === undefined ? NOOP : `noop:p:${pid}` }],
-        [pid === undefined ? { text: "·", callback_data: NOOP } : { text: "↩ Try again", callback_data: `bk:a:${pid}:${o.qty}` }],
-      ];
-    case "done":
-      return [[{ text: "✔ Done", callback_data: NOOP }], [{ text: "·", callback_data: NOOP }]];
-  }
-}
-
-/**
- * Replace one block in a keyboard: the last two matching rows (info + action)
- * become `block`, earlier matching rows (the title) get `titleCb`, and the
- * status row at the bottom shows `basketTotal` when given. Row count is
- * unchanged, so nothing below the block moves.
- */
-function rewriteRows(rows: KeyboardRow[], matches: (cb: string) => boolean, block: Btn[][], titleCb: string, basketTotal: string | null = null): KeyboardRow[] {
-  const hit = rows.map((row, i) => (row.some((b) => matches(cbOf(b) ?? "")) ? i : -1)).filter((i) => i >= 0);
-  if (hit.length === 0) return rows;
-  const actionIdx = hit[hit.length - 1]!;
-  const infoIdx = hit.length >= 2 ? hit[hit.length - 2]! : -1;
-  return rows.map((row, i) => {
-    if (i === infoIdx) return block[0]!;
-    if (i === actionIdx) return block[1]!;
-    if (hit.includes(i)) return row.map((b) => ({ text: b.text, callback_data: titleCb }));
-    if (basketTotal && row.some((b) => cbOf(b) === STATUS_CB)) return [{ text: `🧺 Корзина AH сейчас: ${basketTotal}`, callback_data: STATUS_CB }];
-    return row;
-  });
-}
 
 /**
  * Confirm keyboard for queued basket actions: a block per product (title
@@ -685,22 +563,67 @@ async function pendingKeyboard(db: Db, pending: Array<{ id: string; tool: string
       const qty = typeof p.args.qty === "number" && p.args.qty > 0 ? p.args.qty : 1;
       const title = titles.get(id) ?? `AH #${String(p.args.id)}`;
       const price = prices.get(id) ?? null;
-      for (const row of wrapLabel(`🧺 ${title}`)) kb.text(row, confirm).row();
+      for (const row of wrapLabel(productLabel(adds, title))) kb.text(row, confirm).row();
       for (const row of blockRows("pending", { qty, unit: price, pendingId: p.id })) {
         for (const b of row) kb.text(b.text, b.callback_data);
         kb.row();
       }
     } else {
-      const label = p.tool === "basket_fill_from_list" ? "🧺 Fill the AH basket from the list" : p.tool === "basket_clear" ? "🗑 Clear the whole AH basket" : `Confirm ${p.tool}`;
+      const label = p.tool === "basket_fill_from_list" ? "🧺 Заполнить корзину AH из списка" : p.tool === "basket_clear" ? "🗑 Очистить всю корзину AH" : `Подтвердить ${p.tool}`;
       for (const row of wrapLabel(label)) kb.text(row, confirm).row();
-      kb.text("✅ Yes, do it", confirm).row();
-      kb.text("✖ Skip", `pa:x:${p.id}`).row();
+      kb.text("✅ Да, сделать", confirm).row();
+      kb.text("✖ Не надо", `pa:x:${p.id}`).row();
     }
   }
-  if (adds > 1) kb.text(`✅ Add all (${adds})`, "pa:all").row();
+  if (adds > 1) kb.text(`✅ Добавить всё (${adds})`, "pa:all").row();
   // Status row: present from the start so updating it never changes the row count.
-  kb.text("🧺 Корзина AH: пока ничего не добавлено", STATUS_CB).row();
+  kb.text(STATUS_EMPTY, STATUS_CB).row();
   return kb;
+}
+
+/**
+ * Photos of the products a confirm list proposes, as an album right above it,
+ * numbered like the list. static.ah.nl refuses Telegram's own fetcher, so the
+ * bytes are downloaded here (app user agent) and uploaded. Best effort: a
+ * product without a usable image is left out, and a failure never blocks the
+ * list itself.
+ */
+async function sendPendingAlbum(
+  ctx: BotContext,
+  db: Db,
+  pending: Array<{ id: string; tool: string; args: Record<string, unknown> }>,
+  replyOpts: object,
+  log: AppLogger,
+): Promise<void> {
+  try {
+    const adds = pending.filter((p) => p.tool === "basket_add");
+    if (adds.length === 0) return;
+    const ids = adds.map((p) => Number(p.args.id)).filter((n) => Number.isInteger(n) && n > 0);
+    const rows = await db
+      .select({ productId: products.productId, title: products.title, price: products.price, imageUrl: products.imageUrl })
+      .from(products)
+      .where(and(eq(products.store, "ah"), inArray(products.productId, ids.map(String))));
+    const byId = new Map(rows.map((r) => [Number(r.productId), r]));
+    const photos = await Promise.all(
+      adds.map(async (p, i) => {
+        const row = byId.get(Number(p.args.id));
+        if (!row?.imageUrl) return null;
+        const image = await productImage(row.imageUrl);
+        if (!image) return null;
+        const qty = typeof p.args.qty === "number" && p.args.qty > 0 ? p.args.qty : 1;
+        const caption = photoCaption(i + 1, row.title, qty, row.price === null ? null : Number(row.price));
+        return { file: new InputFile(image.bytes, `ah-${String(p.args.id)}.jpg`), caption };
+      }),
+    );
+    const usable = photos.filter((x): x is NonNullable<typeof x> => x !== null);
+    for (const chunk of albumChunks(usable)) {
+      if (chunk.length === 1) await ctx.replyWithPhoto(chunk[0]!.file, { ...replyOpts, caption: chunk[0]!.caption });
+      else await ctx.replyWithMediaGroup(chunk.map((c) => InputMediaBuilder.photo(c.file, { caption: c.caption })), replyOpts);
+    }
+    log.info({ products: adds.length, photos: usable.length }, "basket album sent");
+  } catch (err) {
+    log.warn({ err }, "basket album failed");
+  }
 }
 
 /** After a confirmed fill: a block per added line in the "in basket" state. */
@@ -718,28 +641,28 @@ function removeKeyboard(result: unknown): InlineKeyboard | undefined {
       kb.row();
     }
   }
-  kb.text(typeof r.basketTotal === "string" ? `🧺 Корзина AH сейчас: ${r.basketTotal}` : "🧺 Корзина AH", STATUS_CB).row();
+  kb.text(statusText(typeof r.basketTotal === "string" ? r.basketTotal : null), STATUS_CB).row();
   return kb;
 }
 
 function summariseShopResult(tool: string | undefined, result: unknown): string {
   if (!result || typeof result !== "object") return "";
   const r = result as Record<string, unknown>;
-  const total = typeof r.basketTotal === "string" ? ` Basket now: ${r.basketTotal}.` : "";
+  const total = typeof r.basketTotal === "string" ? ` Корзина сейчас: ${r.basketTotal}.` : "";
   if (tool === "basket_add" && typeof r.added === "string") {
     const price = typeof r.price === "string" ? ` (${r.price})` : "";
-    const now = typeof r.inBasketNow === "number" && r.inBasketNow !== r.qty ? `, ${r.inBasketNow} in the basket now` : "";
-    return `Added ${r.added}${r.qty ? ` ×${String(r.qty)}` : ""}${price} to the AH basket${now}.${total}`;
+    const now = typeof r.inBasketNow === "number" && r.inBasketNow !== r.qty ? `, в корзине теперь ${r.inBasketNow}` : "";
+    return `Добавлено в корзину AH: ${r.added}${r.qty ? ` ×${String(r.qty)}` : ""}${price}${now}.${total}`;
   }
   if (tool === "basket_remove") {
-    if (r.removed === null) return `${String(r.name ?? "That product")} was not in the AH basket.`;
-    if (typeof r.removed === "string") return `Removed ${r.removed}${r.qtyRemoved ? ` ×${String(r.qtyRemoved)}` : ""} from the AH basket.${total}`;
+    if (r.removed === null) return `${String(r.name ?? "Этого товара")} не было в корзине AH.`;
+    if (typeof r.removed === "string") return `Убрано из корзины AH: ${r.removed}${r.qtyRemoved ? ` ×${String(r.qtyRemoved)}` : ""}.${total}`;
   }
   if (tool === "basket_clear") {
     const cleared = typeof r.cleared === "number" ? r.cleared : 0;
     const remaining = typeof r.remaining === "number" ? r.remaining : 0;
-    if (cleared === 0) return `AH basket: nothing to clear.${typeof r.note === "string" ? ` ${r.note}.` : ""}`;
-    return `Cleared ${cleared} lines from the AH basket.${remaining ? ` ${remaining} lines remain (already in an open order).` : ""}${total}`;
+    if (cleared === 0) return `Корзина AH: очищать нечего.${typeof r.note === "string" ? ` ${r.note}.` : ""}`;
+    return `Убрано строк из корзины AH: ${cleared}.${remaining ? ` Осталось ${remaining} (уже в открытом заказе).` : ""}${total}`;
   }
   if (tool === "basket_fill_from_list") {
     const added = Array.isArray(r.added) ? (r.added as string[]) : [];
@@ -747,12 +670,12 @@ function summariseShopResult(tool: string | undefined, result: unknown): string 
     const need = Array.isArray(r.needChoice) ? (r.needChoice as string[]) : [];
     const notFound = Array.isArray(r.notFound) ? (r.notFound as string[]) : [];
     const parts: string[] = [];
-    if (added.length) parts.push(`Added to the AH basket:\n${added.map((a) => `• ${a}`).join("\n")}`);
-    if (failed.length) parts.push(`Failed: ${failed.join("; ")}`);
-    if (need.length) parts.push(`Need you to choose: ${need.join(", ")}`);
-    if (notFound.length) parts.push(`Not found: ${notFound.join(", ")}`);
-    if (typeof r.basketTotal === "string") parts.push(`Basket now: ${r.basketTotal}.`);
-    parts.push("Open the AH app to review and check out. I never pay.");
+    if (added.length) parts.push(`Добавлено в корзину AH:\n${added.map((a) => `• ${a}`).join("\n")}`);
+    if (failed.length) parts.push(`Не получилось: ${failed.join("; ")}`);
+    if (need.length) parts.push(`Нужно выбрать: ${need.join(", ")}`);
+    if (notFound.length) parts.push(`Не нашлось: ${notFound.join(", ")}`);
+    if (typeof r.basketTotal === "string") parts.push(`Корзина сейчас: ${r.basketTotal}.`);
+    parts.push("Проверь и оформи заказ в приложении AH. Сам я никогда не оплачиваю.");
     return parts.join("\n\n");
   }
   return "";
