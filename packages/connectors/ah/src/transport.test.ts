@@ -89,3 +89,57 @@ test("ahFetch passes a 204 through", async () => {
     globalThis.fetch = realFetch;
   }
 });
+
+test("time spent waiting for a slot does not count against AH_TIMEOUT", async () => {
+  const { ahFetch, AH_TIMEOUT, AH_MAX_IN_FLIGHT } = await import("./transport.js");
+  const realFetch = globalThis.fetch;
+  // Each exchange takes 30 ms; 3 rounds of the queue = ~90 ms of waiting for
+  // the last ones, longer than their 50 ms budget, which only covers the
+  // exchange itself.
+  globalThis.fetch = (async (_i: unknown, init?: RequestInit) => {
+    await new Promise((r, j) => {
+      const t = setTimeout(r, 30);
+      init?.signal?.addEventListener("abort", () => (clearTimeout(t), j(new Error("aborted"))));
+    });
+    return new Response("ok");
+  }) as typeof fetch;
+  try {
+    const n = AH_MAX_IN_FLIGHT * 3;
+    const res = await Promise.allSettled(Array.from({ length: n }, () => ahFetch("https://api.ah.nl/x", { [AH_TIMEOUT]: 50 })));
+    assert.deepEqual(res.filter((r) => r.status === "rejected").length, 0);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("AH_TIMEOUT still aborts a slow exchange", async () => {
+  const { ahFetch, AH_TIMEOUT } = await import("./transport.js");
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (_i: unknown, init?: RequestInit) => {
+    await new Promise((_r, j) => init?.signal?.addEventListener("abort", () => j(new Error("aborted"))));
+    return new Response("never");
+  }) as typeof fetch;
+  try {
+    await assert.rejects(ahFetch("https://api.ah.nl/x", { [AH_TIMEOUT]: 20 }), /aborted/u);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("a caller's own abort still cancels a request that has AH_TIMEOUT", async () => {
+  const { ahFetch, AH_TIMEOUT } = await import("./transport.js");
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (_i: unknown, init?: RequestInit) => {
+    await new Promise((_r, j) => init?.signal?.addEventListener("abort", () => j(new Error("aborted"))));
+    return new Response("never");
+  }) as typeof fetch;
+  try {
+    const caller = new AbortController();
+    setTimeout(() => caller.abort(), 10);
+    const t0 = Date.now();
+    await assert.rejects(ahFetch("https://api.ah.nl/x", { [AH_TIMEOUT]: 5_000, signal: caller.signal }), /aborted/u);
+    assert.ok(Date.now() - t0 < 1_000, "the caller's abort, not the 5 s timeout, ended it");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

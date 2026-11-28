@@ -1,4 +1,4 @@
-import { ahFetch } from "./transport.js";
+import { AH_TIMEOUT, ahFetch } from "./transport.js";
 import {
   AhAuthExpiredError,
   AhError,
@@ -107,18 +107,12 @@ function toTokens(raw: RawToken, member: boolean): AhTokens {
 }
 
 async function postJson(fetchImpl: FetchImpl, path: string, body: unknown, timeoutMs = 20_000): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetchImpl(path, {
-      method: "POST",
-      signal: controller.signal,
-      headers: { "content-type": "application/json", "user-agent": USER_AGENT, "x-application": "AHWEBSHOP" },
-      body: JSON.stringify(body),
-    });
-  } finally {
-    clearTimeout(timer);
-  }
+  return await fetchImpl(path, {
+    method: "POST",
+    [AH_TIMEOUT]: timeoutMs,
+    headers: { "content-type": "application/json", "user-agent": USER_AGENT, "x-application": "AHWEBSHOP" },
+    body: JSON.stringify(body),
+  });
 }
 
 /** Get a fresh anonymous token (search + product detail only). */
@@ -200,6 +194,7 @@ export interface TokenSource {
   onRefreshed?(tokens: AhTokens): Promise<void>;
 }
 
+/** A caller-supplied `fetchImpl` gets no request timeout; the default `ahFetch` applies one per call. */
 export class AhClient {
   constructor(
     private readonly tokens: TokenSource,
@@ -208,20 +203,14 @@ export class AhClient {
 
   private async authGet(path: string, timeoutMs = 20_000): Promise<Response> {
     const t = await this.tokens.get();
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      return await this.fetchImpl(`${SVC}${path}`, {
-        signal: controller.signal,
-        headers: {
-          "user-agent": USER_AGENT,
-          "x-application": "AHWEBSHOP",
-          authorization: `Bearer ${t.accessToken}`,
-        },
-      });
-    } finally {
-      clearTimeout(timer);
-    }
+    return await this.fetchImpl(`${SVC}${path}`, {
+      [AH_TIMEOUT]: timeoutMs,
+      headers: {
+        "user-agent": USER_AGENT,
+        "x-application": "AHWEBSHOP",
+        authorization: `Bearer ${t.accessToken}`,
+      },
+    });
   }
 
   async search(query: string, opts: { size?: number; page?: number } = {}): Promise<StoreProduct[]> {
@@ -281,25 +270,20 @@ export class AhClient {
   async shoppingListAdd(productId: number, quantity = 1): Promise<void> {
     const t = await this.tokens.get();
     if (!t.member) throw new AhAuthExpiredError();
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 20_000);
-    try {
-      const res = await this.fetchImpl(`${SVC}/shoppinglist/v2/items`, {
-        method: "PATCH",
-        signal: controller.signal,
-        headers: {
-          "content-type": "application/json",
-          "user-agent": USER_AGENT,
-          "x-application": "AHWEBSHOP",
-          authorization: `Bearer ${t.accessToken}`,
-        },
-        body: JSON.stringify({ items: [{ type: "PRODUCT", productId, quantity }] }),
-      });
-      const text = await res.text();
-      if (!res.ok) throw new AhError(res.status, "/shoppinglist/v2/items PATCH", text);
-    } finally {
-      clearTimeout(timer);
-    }
+    const timeoutMs = 20_000;
+    const res = await this.fetchImpl(`${SVC}/shoppinglist/v2/items`, {
+      method: "PATCH",
+      [AH_TIMEOUT]: timeoutMs,
+      headers: {
+        "content-type": "application/json",
+        "user-agent": USER_AGENT,
+        "x-application": "AHWEBSHOP",
+        authorization: `Bearer ${t.accessToken}`,
+      },
+      body: JSON.stringify({ items: [{ type: "PRODUCT", productId, quantity }] }),
+    });
+    const text = await res.text();
+    if (!res.ok) throw new AhError(res.status, "/shoppinglist/v2/items PATCH", text);
   }
 
   /** One GraphQL operation against api.ah.nl/graphql. Throws AhGraphqlError when AH returns errors and no data. */
@@ -311,35 +295,30 @@ export class AhClient {
   ): Promise<T> {
     const t = await this.tokens.get();
     if (opts.requireMember && !t.member) throw new AhAuthExpiredError();
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 20_000);
-    try {
-      const res = await this.fetchImpl(GRAPHQL, {
-        method: "POST",
-        signal: controller.signal,
-        headers: {
-          "content-type": "application/json",
-          accept: "application/graphql-response+json,application/json;q=0.9",
-          "user-agent": USER_AGENT,
-          "x-application": "AHWEBSHOP",
-          authorization: `Bearer ${t.accessToken}`,
-          ...(opts.requireMember ? { "x-require-member": "true" } : {}),
-        },
-        body: JSON.stringify({ operationName, variables, query }),
-      });
-      const text = await res.text();
-      if (!res.ok) throw new AhError(res.status, `/graphql ${operationName}`, text);
-      const body = JSON.parse(text) as {
-        data?: T | null;
-        errors?: Array<{ message: string; extensions?: Record<string, unknown> }>;
-      };
-      if (body.data === null || body.data === undefined) {
-        throw new AhGraphqlError(operationName, body.errors?.length ? body.errors : [{ message: "empty response" }]);
-      }
-      return body.data;
-    } finally {
-      clearTimeout(timer);
+    const timeoutMs = opts.timeoutMs ?? 20_000;
+    const res = await this.fetchImpl(GRAPHQL, {
+      method: "POST",
+      [AH_TIMEOUT]: timeoutMs,
+      headers: {
+        "content-type": "application/json",
+        accept: "application/graphql-response+json,application/json;q=0.9",
+        "user-agent": USER_AGENT,
+        "x-application": "AHWEBSHOP",
+        authorization: `Bearer ${t.accessToken}`,
+        ...(opts.requireMember ? { "x-require-member": "true" } : {}),
+      },
+      body: JSON.stringify({ operationName, variables, query }),
+    });
+    const text = await res.text();
+    if (!res.ok) throw new AhError(res.status, `/graphql ${operationName}`, text);
+    const body = JSON.parse(text) as {
+      data?: T | null;
+      errors?: Array<{ message: string; extensions?: Record<string, unknown> }>;
+    };
+    if (body.data === null || body.data === undefined) {
+      throw new AhGraphqlError(operationName, body.errors?.length ? body.errors : [{ message: "empty response" }]);
     }
+    return body.data;
   }
 
   /** One page of in-store receipts, newest first. `total` in the result is the overall count. */

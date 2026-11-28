@@ -19,6 +19,14 @@ let current: FetchImpl = (input, init) => fetch(input, init);
  * that burst would come from the family's home IP, which their own AH app uses.
  */
 export const AH_MAX_IN_FLIGHT = 4;
+/** Request option: abort after this many ms, counted from when the request leaves the queue. */
+export const AH_TIMEOUT: unique symbol = Symbol("ahTimeoutMs");
+declare global {
+  interface RequestInit {
+    [AH_TIMEOUT]?: number;
+  }
+}
+
 const NULL_BODY = new Set([204, 205, 304]);
 let inFlight = 0;
 const waiting: Array<() => void> = [];
@@ -42,10 +50,20 @@ async function limited<T>(run: () => Promise<T>): Promise<T> {
  */
 export const ahFetch: FetchImpl = (input, init) =>
   limited(async () => {
-    const res = await current(input, init);
-    const body = await res.arrayBuffer();
-    // 204/205/304 must be built without a body, or Response throws.
-    return new Response(NULL_BODY.has(res.status) ? null : body, { status: res.status, statusText: res.statusText, headers: res.headers });
+    // The timeout starts once a slot is ours, so waiting in the queue never
+    // eats a request's time.
+    const ms = init?.[AH_TIMEOUT];
+    const ctl = ms ? new AbortController() : null;
+    const timer = ctl ? setTimeout(() => ctl.abort(), ms) : null;
+    try {
+      const signal = ctl && init?.signal ? AbortSignal.any([ctl.signal, init.signal]) : (ctl?.signal ?? init?.signal);
+      const res = await current(input, ctl ? { ...init, signal } : init);
+      const body = await res.arrayBuffer();
+      // 204/205/304 must be built without a body, or Response throws.
+      return new Response(NULL_BODY.has(res.status) ? null : body, { status: res.status, statusText: res.statusText, headers: res.headers });
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   });
 
 /** Errors that mean the tunnel was not reached at all, so nothing was sent to AH. */
