@@ -93,7 +93,7 @@ export class Agent {
     let failed = false;
     let rounds = 0;
     // pendingKeys of shop actions still waiting for a tap in this chat (loaded on first use).
-    let waiting: Set<string> | undefined;
+    let waiting: Map<string, WaitingRow> | undefined;
 
     for (; rounds < MAX_TOOL_ROUNDS; rounds++) {
       let res;
@@ -137,12 +137,16 @@ export class Agent {
           if (expanded) {
             const { fresh, skipped } = splitAlreadyWaiting(this.registry, expanded.actions, waiting);
             expanded.actions = fresh;
+            await this.carryOver(skipped, waiting);
             for (const a of expanded.actions) {
               const [row] = await db
                 .insert(pendingActions)
                 .values({ chatKey: ctx.chatKey, memberId: ctx.member.id, tool: a.tool, args: a.args, expiresAt: new Date(ctx.now.getTime() + PENDING_ACTION_TTL_MS) })
                 .returning({ id: pendingActions.id });
-              if (row) pending.push({ id: row.id, tool: a.tool, args: a.args });
+              if (row) {
+                pending.push({ id: row.id, tool: a.tool, args: a.args });
+                rememberRow(waiting, this.registry, a.tool, a.args, row.id);
+              }
             }
             messages.push({
               role: "tool",
@@ -152,10 +156,12 @@ export class Agent {
                 ...(expanded.note && typeof expanded.note === "object" ? (expanded.note as Record<string, unknown>) : {}),
                 status: expanded.actions.length ? "awaiting_human_confirmation" : "nothing_to_queue",
                 queued: expanded.actions.length,
-                ...(skipped.length ? { alreadyWaiting: skipped.length, alreadyWaitingNote: "These products already have a button waiting from an earlier message; they were not offered again." } : {}),
+                ...(skipped.length ? { alreadyWaiting: skipped.map((a) => a.args) } : {}),
                 instruction: expanded.actions.length
-                  ? "Each product got its own button (with photo) under your message; a family member taps them or 'add all'. Tell the user what you proposed, and the items that need a choice or were not found."
-                  : "No confident matches were queued. Tell the user, list the items that need a choice (with options) or were not found, and offer basket_add for their pick.",
+                  ? `Each product got its own button (with photo) under your message; a family member taps them or 'add all'. Tell the user what you proposed, and the items that need a choice or were not found.${skipped.length ? " The products in alreadyWaiting already have a button in an earlier message that still works: say so, do not offer them again." : ""}`
+                  : skipped.length
+                    ? "Every matched product already has a button in an earlier message that still works (alreadyWaiting): tell the user to tap those; do not call basket_add for them. Also list the items that need a choice or were not found."
+                    : "No confident matches were queued. Tell the user, list the items that need a choice (with options) or were not found, and offer basket_add for their pick.",
               }),
             });
             toolsUsed.push(call.name);
@@ -166,7 +172,10 @@ export class Agent {
               role: "tool",
               tool_call_id: call.id,
               name: call.name,
-              content: JSON.stringify({ status: "already_waiting", note: "This product already has a button waiting from an earlier message; it was not offered again. Do not list it as new." }),
+              content: JSON.stringify({
+                status: "already_waiting",
+                note: "This product already has a button in an earlier message that still works (its quantity can be changed there with plus/minus). It was not offered again: tell the user to tap that button, and do not list it as new.",
+              }),
             });
             toolsUsed.push(call.name);
             continue;
@@ -181,7 +190,10 @@ export class Agent {
               expiresAt: new Date(ctx.now.getTime() + PENDING_ACTION_TTL_MS),
             })
             .returning({ id: pendingActions.id });
-          if (row) pending.push({ id: row.id, tool: call.name, args: parsed });
+          if (row) {
+            pending.push({ id: row.id, tool: call.name, args: parsed });
+            rememberRow(waiting, this.registry, call.name, parsed, row.id);
+          }
           messages.push({
             role: "tool",
             tool_call_id: call.id,
@@ -244,18 +256,42 @@ export class Agent {
     return { text: settled.text, silent: settled.silent, toolsUsed, executions, pending, rounds: rounds + 1 };
   }
 
-  /** Keys of this chat's shop actions that still wait for a tap and have not expired. */
-  private async waitingKeys(ctx: ToolContext): Promise<Set<string>> {
+  /** This chat's shop actions that still wait for a tap and have not expired, by pendingKey. */
+  private async waitingKeys(ctx: ToolContext): Promise<Map<string, WaitingRow>> {
     const rows = await this.deps.db
-      .select({ tool: pendingActions.tool, args: pendingActions.args })
+      .select({ id: pendingActions.id, tool: pendingActions.tool, args: pendingActions.args })
       .from(pendingActions)
-      .where(and(eq(pendingActions.chatKey, ctx.chatKey), eq(pendingActions.status, "pending"), gt(pendingActions.expiresAt, ctx.now)));
-    const keys = new Set<string>();
+      .where(and(eq(pendingActions.chatKey, ctx.chatKey), eq(pendingActions.status, "pending"), gt(pendingActions.expiresAt, new Date())));
+    const keys = new Map<string, WaitingRow>();
     for (const r of rows) {
-      const k = pendingKeyOf(this.registry, r.tool, (r.args ?? {}) as Record<string, unknown>);
-      if (k !== null) keys.add(k);
+      const args = (r.args ?? {}) as Record<string, unknown>;
+      const k = pendingKeyOf(this.registry, r.tool, args);
+      if (k !== null) keys.set(k, { id: r.id, args });
     }
     return keys;
+  }
+
+  /**
+   * A skipped action may carry bookkeeping the waiting one lacks (a fill's
+   * listItemId and alias): copy it onto the waiting row, so tapping the old
+   * button still marks the list item.
+   */
+  private async carryOver(skipped: Array<{ tool: string; args: Record<string, unknown> }>, waiting: Map<string, WaitingRow>): Promise<void> {
+    for (const a of skipped) {
+      const k = pendingKeyOf(this.registry, a.tool, a.args);
+      const row = k === null ? undefined : waiting.get(k);
+      if (!row || !row.id || a.args.listItemId === undefined || row.args.listItemId !== undefined) continue;
+      const args = { ...row.args, listItemId: a.args.listItemId, ...(a.args.alias ? { alias: a.args.alias } : {}) };
+      try {
+        await this.deps.db
+          .update(pendingActions)
+          .set({ args })
+          .where(and(eq(pendingActions.id, row.id), eq(pendingActions.status, "pending")));
+        row.args = args;
+      } catch (err) {
+        this.deps.log.warn({ err }, "could not carry the list item over to the waiting action");
+      }
+    }
   }
 
   /** Run a queued shop action after a human confirmed it. Idempotent per row. */
@@ -323,6 +359,18 @@ export class Agent {
       this.deps.log.warn({ err: e }, "failed to log llm call");
     }
   }
+}
+
+/** Give a just-inserted action's waiting entry its row id, so a later skip in this run can carry over to it. */
+function rememberRow(waiting: Map<string, WaitingRow>, registry: ToolRegistry, tool: string, args: Record<string, unknown>, id: string): void {
+  const k = pendingKeyOf(registry, tool, args);
+  if (k !== null) waiting.set(k, { id, args });
+}
+
+/** A queued shop action still waiting for a tap; `args` may get a fill's list bookkeeping. */
+interface WaitingRow {
+  id: string;
+  args: Record<string, unknown>;
 }
 
 function safeParseArgs(raw: string): Record<string, unknown> {

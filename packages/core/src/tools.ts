@@ -106,7 +106,11 @@ export function pendingKeyOf(registry: ToolRegistry, tool: string, args: Record<
  * (`waiting` holds their keys). Keys of the queued ones are added to
  * `waiting`, so a repeat within the same batch is skipped too.
  */
-export function splitAlreadyWaiting<A extends { tool: string; args: Record<string, unknown> }>(registry: ToolRegistry, actions: A[], waiting: Set<string>): { fresh: A[]; skipped: A[] } {
+export function splitAlreadyWaiting<A extends { tool: string; args: Record<string, unknown> }>(
+  registry: ToolRegistry,
+  actions: A[],
+  waiting: Map<string, { id: string; args: Record<string, unknown> }>,
+): { fresh: A[]; skipped: A[] } {
   const fresh: A[] = [];
   const skipped: A[] = [];
   for (const a of actions) {
@@ -115,7 +119,8 @@ export function splitAlreadyWaiting<A extends { tool: string; args: Record<strin
       skipped.push(a);
       continue;
     }
-    if (k !== null) waiting.add(k);
+    // Not queued yet, so no row id: a repeat later in the batch is skipped, never carried over.
+    if (k !== null) waiting.set(k, { id: "", args: a.args });
     fresh.push(a);
   }
   return { fresh, skipped };

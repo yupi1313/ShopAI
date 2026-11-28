@@ -60,7 +60,8 @@ test("the model never sees or sets keys outside modelSchema", () => {
 test("a product already waiting for a tap is not queued again, also within one batch", () => {
   const keyed = defineTool({ name: "basket_add", description: "d", schema: z.object({ id: z.number() }), sideEffect: "shop", handler: async () => ({}), pendingKey: (a) => `ah:${String(a.id)}` });
   const reg = new ToolRegistry([{ name: "store", tools: [keyed, view] as ToolDef<never>[] }]);
-  const waiting = new Set([pendingKeyOf(reg, "basket_add", { id: 186633 })!]);
+  assert.equal(pendingKeyOf(reg, "basket_add", { id: 186633 }), "basket_add:ah:186633");
+  const waiting = new Map([["basket_add:ah:186633", { id: "row-1", args: { id: 186633 } }]]);
   const actions = [
     { tool: "basket_add", args: { id: 186633 } }, // waits from an earlier message
     { tool: "basket_add", args: { id: 5 } },
