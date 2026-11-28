@@ -12,6 +12,16 @@ test("imageAtSize swaps only the rendition", () => {
   assert.equal(imageAtSize(URL200.replace("200x200_WEBP", "80x80_JPG"), 400), URL200.replace("200x200_WEBP", "400x400_WEBP"));
 });
 
+test("productImage refuses redirects and announced oversize bodies", async () => {
+  let init: RequestInit | undefined;
+  const capture = (async (_u: string, i?: RequestInit) => {
+    init = i;
+    return new Response(new Uint8Array([1]), { headers: { "content-type": "image/jpeg", "content-length": "3000000" } });
+  }) as unknown as typeof fetch;
+  assert.equal(await productImage(URL200, { fetchImpl: capture }), null);
+  assert.equal(init?.redirect, "error");
+});
+
 test("productImage asks for the bigger size with the app user agent and returns the bytes", async () => {
   let seen: { url: string; ua: string | null } | null = null;
   const fetchImpl = (async (url: string, init?: RequestInit) => {

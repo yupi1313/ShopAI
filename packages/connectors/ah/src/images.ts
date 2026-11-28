@@ -28,10 +28,13 @@ export async function productImage(url: string, opts: { size?: 200 | 400 | 800; 
   try {
     const res = await (opts.fetchImpl ?? fetch)(imageAtSize(url, opts.size ?? 400), {
       signal: controller.signal,
+      // A redirect could lead off static.ah.nl: refuse it rather than follow.
+      redirect: "error",
       headers: { "user-agent": UA, "x-application": "AHWEBSHOP" },
     });
     const type = (res.headers.get("content-type") ?? "").split(";")[0]!.trim();
     if (!res.ok || (type !== "image/jpeg" && type !== "image/png")) return null;
+    if (Number(res.headers.get("content-length") ?? 0) > MAX_BYTES) return null;
     const bytes = new Uint8Array(await res.arrayBuffer());
     if (bytes.length === 0 || bytes.length > MAX_BYTES) return null;
     return { bytes, contentType: type };

@@ -5,13 +5,12 @@ import { STATUS_CB, STATUS_EMPTY, albumChunks, blockOfPending, blockOfProduct, b
 const title = (text: string, cb: string): KeyboardRow => [{ text, callback_data: cb }];
 
 test("every state round-trips through its own info row", () => {
-  for (const state of ["in", "removed", "skipped", "failed", "done", "pending"] as const) {
+  // "done" is left out: its rows carry plain noop callbacks and are never read back.
+  for (const state of ["in", "removed", "skipped", "failed", "pending"] as const) {
     const rows: KeyboardRow[] = [title("1. Kipfilet", "noop:p:7"), ...blockRows(state, { qty: 3, unit: 2.5, pid: 7, pendingId: "abc" })];
-    // A "done" block carries plain noop callbacks, not the product's.
-    const match = state === "pending" ? blockOfPending("abc") : state === "done" ? (cb: string) => cb.startsWith("noop") : blockOfProduct(7);
-    const info = infoOf(rows, match);
+    const info = infoOf(rows, state === "pending" ? blockOfPending("abc") : blockOfProduct(7));
     assert.equal(info.state, state, state);
-    if (state !== "done") assert.deepEqual([info.qty, info.unit], [3, 2.5], state);
+    assert.deepEqual([info.qty, info.unit], [3, 2.5], state);
   }
 });
 
