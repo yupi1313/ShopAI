@@ -185,7 +185,7 @@ export function createStoreCapability(cfgDeps: StoreCapabilityDeps): Capability 
     ? defineTool({
         name: "basket_add",
         description:
-          "Put a product (numeric id from store_search) into the family's Albert Heijn basket; qty = how many more units to add. One call per product. The user gets a button naming the product, quantity and price and taps it to apply; afterwards they can remove it with one tap. In your reply list each product with its price.",
+          "Put a product (numeric id from store_search) into the family's Albert Heijn basket; qty = how many more units to add. One call per product. For items on the shopping list use basket_fill_from_list instead (it marks them in_basket). The user gets a button naming the product, quantity and price and taps it to apply; afterwards they can remove it with one tap. In your reply list each product with its price.",
         schema: productSchema,
         modelSchema: productModelSchema,
         sideEffect: "shop",
@@ -457,6 +457,7 @@ export function createStoreCapability(cfgDeps: StoreCapabilityDeps): Capability 
       return [
         "Store: Albert Heijn is connected. You can search AH (real prices, bonus, previously-bought), read the family's AH basket (basket_view) and change it:",
         "basket_add (one call per product, with qty) and basket_fill_from_list put things in; each produces a button under your message that names the product, quantity and price, and the user taps it to apply. basket_remove takes a product out at once. basket_clear empties the basket after a tap. basket_plan previews the list-to-product matching without changing anything.",
+        "Items that are on the shopping list go in with ONE basket_fill_from_list call, never basket_add per item: it matches every open list item, gives each product its own button with a photo, and marks the item in_basket once added (basket_add leaves list items open, so they would be bought twice). Use basket_add only for products that are not on the list (e.g. extras from purchase history); you can do both in one turn.",
         "When asked to buy or add something, search, pick, call basket_add for every product, and in your reply list each product with quantity and price and the total; say the buttons below apply them. After a confirmed add the user gets remove buttons. You never pay; a family member checks out in the AH app.",
         history,
       ].join(" ");
