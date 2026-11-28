@@ -77,3 +77,15 @@ test("ahFetch keeps at most AH_MAX_IN_FLIGHT requests open", async () => {
     globalThis.fetch = realFetch;
   }
 });
+
+test("ahFetch passes a 204 through", async () => {
+  const { ahFetch } = await import("./transport.js");
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(null, { status: 204 })) as typeof fetch;
+  try {
+    const res = await ahFetch("https://api.ah.nl/x");
+    assert.equal(res.status, 204);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

@@ -19,6 +19,7 @@ let current: FetchImpl = (input, init) => fetch(input, init);
  * that burst would come from the family's home IP, which their own AH app uses.
  */
 export const AH_MAX_IN_FLIGHT = 4;
+const NULL_BODY = new Set([204, 205, 304]);
 let inFlight = 0;
 const waiting: Array<() => void> = [];
 
@@ -43,7 +44,8 @@ export const ahFetch: FetchImpl = (input, init) =>
   limited(async () => {
     const res = await current(input, init);
     const body = await res.arrayBuffer();
-    return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
+    // 204/205/304 must be built without a body, or Response throws.
+    return new Response(NULL_BODY.has(res.status) ? null : body, { status: res.status, statusText: res.statusText, headers: res.headers });
   });
 
 /** Errors that mean the tunnel was not reached at all, so nothing was sent to AH. */
