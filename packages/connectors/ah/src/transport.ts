@@ -34,8 +34,17 @@ async function limited<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
-/** Every AhClient and token call that is not handed its own fetch uses this. */
-export const ahFetch: FetchImpl = (input, init) => limited(() => current(input, init));
+/**
+ * Every AhClient and token call that is not handed its own fetch uses this.
+ * The body is read inside the slot (AH answers are small JSON), so the limit
+ * bounds whole exchanges, not just the wait for response headers.
+ */
+export const ahFetch: FetchImpl = (input, init) =>
+  limited(async () => {
+    const res = await current(input, init);
+    const body = await res.arrayBuffer();
+    return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
+  });
 
 /** Errors that mean the tunnel was not reached at all, so nothing was sent to AH. */
 const UNREACHED = new Set(["ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH", "UND_ERR_CONNECT_TIMEOUT"]);

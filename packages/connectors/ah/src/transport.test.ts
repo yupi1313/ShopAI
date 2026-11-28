@@ -54,16 +54,24 @@ test("ahFetch keeps at most AH_MAX_IN_FLIGHT requests open", async () => {
   const realFetch = globalThis.fetch;
   let open = 0;
   let peak = 0;
+  // An exchange is open from the call until its body has been read to the end;
+  // headers arrive at once, the body only after 10 ms.
   globalThis.fetch = (async () => {
     open++;
     peak = Math.max(peak, open);
-    await new Promise((r) => setTimeout(r, 10));
-    open--;
-    return new Response("ok");
+    const body = new ReadableStream<Uint8Array>({
+      async start(c) {
+        await new Promise((r) => setTimeout(r, 10));
+        c.enqueue(new TextEncoder().encode("ok"));
+        c.close();
+        open--;
+      },
+    });
+    return new Response(body);
   }) as typeof fetch;
   try {
-    const all = await Promise.all(Array.from({ length: 20 }, () => ahFetch("https://api.ah.nl/x")));
-    assert.equal(all.length, 20);
+    const all = await Promise.all(Array.from({ length: 20 }, () => ahFetch("https://api.ah.nl/x").then((r) => r.text())));
+    assert.deepEqual(new Set(all), new Set(["ok"]));
     assert.equal(peak, AH_MAX_IN_FLIGHT);
   } finally {
     globalThis.fetch = realFetch;
