@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { z } from "zod";
-import { ToolRegistry, expandShopCall } from "./tools.js";
+import { ToolRegistry, argsFromModel, expandShopCall } from "./tools.js";
 import { defineTool, type PendingExpansion, type ToolContext, type ToolDef } from "./types.js";
 
 const warnings: string[] = [];
@@ -35,4 +35,24 @@ test("no expander, a null answer or a failing expander queue the call whole", as
   });
   assert.equal(await expandShopCall(registryWith(boom as ToolDef<never>), boom as ToolDef<unknown>, {}, ctx), null);
   assert.ok(warnings.some((w) => /queueing it whole/u.test(w)));
+});
+
+const addFull = defineTool({
+  name: "basket_add",
+  description: "d",
+  schema: z.object({ id: z.number(), listItemId: z.number().optional() }),
+  modelSchema: z.object({ id: z.number() }),
+  sideEffect: "shop",
+  handler: async () => ({}),
+});
+
+test("the model never sees or sets keys outside modelSchema", () => {
+  const reg = new ToolRegistry([{ name: "store", tools: [addFull] as ToolDef<never>[] }]);
+  const params = reg.specs()[0]!.function.parameters as { properties: Record<string, unknown> };
+  assert.deepEqual(Object.keys(params.properties), ["id"]);
+  assert.deepEqual(argsFromModel(addFull as ToolDef<unknown>, { id: 5, listItemId: 99 }), { id: 5 });
+  // Invalid args keep only the model's own keys.
+  assert.deepEqual(argsFromModel(addFull as ToolDef<unknown>, { id: "x", listItemId: 99 }), { id: "x" });
+  // Tools without a modelSchema are untouched.
+  assert.deepEqual(argsFromModel(add as ToolDef<unknown>, { id: 1, other: 2 }), { id: 1, other: 2 });
 });

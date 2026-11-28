@@ -37,7 +37,7 @@ export class ToolRegistry {
   /** OpenAI `tools` array. zod 4 emits JSON Schema natively. */
   specs(): ToolSpec[] {
     return [...this.tools.values()].map((t) => {
-      const json = z.toJSONSchema(t.schema, { target: "draft-7", io: "input" }) as Record<string, unknown>;
+      const json = z.toJSONSchema(t.modelSchema ?? t.schema, { target: "draft-7", io: "input" }) as Record<string, unknown>;
       delete json.$schema;
       return {
         type: "function",
@@ -92,6 +92,20 @@ export function compactJson(value: unknown, maxChars = 6000): string {
   }
   if (s.length <= maxChars) return s;
   return `${s.slice(0, maxChars)}…(truncated ${s.length - maxChars} chars)`;
+}
+
+/**
+ * A model's arguments with every key it may not set removed (ToolDef.modelSchema).
+ * Invalid args keep only the model's own keys, so the stored row stays honest
+ * and fails validation at confirm time as before.
+ */
+export function argsFromModel(tool: ToolDef<unknown> | undefined, args: Record<string, unknown>): Record<string, unknown> {
+  const ms = tool?.modelSchema;
+  if (!ms) return args;
+  const check = ms.safeParse(args);
+  if (check.success && check.data && typeof check.data === "object") return check.data as Record<string, unknown>;
+  const shape = ms instanceof z.ZodObject ? (ms.shape as Record<string, unknown>) : {};
+  return Object.fromEntries(Object.entries(args).filter(([k]) => k in shape));
 }
 
 /**

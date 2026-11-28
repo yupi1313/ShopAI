@@ -170,9 +170,11 @@ export function createStoreCapability(cfgDeps: StoreCapabilityDeps): Capability 
     },
   });
 
+  const productModelSchema = z.object({ id: z.union([z.string(), z.number()]), qty: z.number().int().min(1).max(99).optional() });
   const productSchema = z.object({
     id: z.union([z.string(), z.number()]),
     qty: z.number().int().min(1).max(99).optional(),
+    // Never from the model (modelSchema leaves them out; the agent strips them).
     // Set when basket_fill_from_list is broken into one button per product:
     // the list item to mark in_basket once added, and the alias to remember.
     listItemId: z.number().int().positive().optional(),
@@ -185,6 +187,7 @@ export function createStoreCapability(cfgDeps: StoreCapabilityDeps): Capability 
         description:
           "Put a product (numeric id from store_search) into the family's Albert Heijn basket; qty = how many more units to add. One call per product. The user gets a button naming the product, quantity and price and taps it to apply; afterwards they can remove it with one tap. In your reply list each product with its price.",
         schema: productSchema,
+        modelSchema: productModelSchema,
         sideEffect: "shop",
         async handler(args, ctx) {
           const ah = await requireMember(ctx);
@@ -201,9 +204,11 @@ export function createStoreCapability(cfgDeps: StoreCapabilityDeps): Capability 
           const changes: BasketChange[] = [{ productId, title, delta: qty, now: nowQty, price: p?.price ?? null }];
           if (args.listItemId) {
             const list = await getActiveList(ctx.db, ctx.household.id);
-            await setStatus(ctx.db, list.id, [args.listItemId], "in_basket").catch(() => {});
+            await setStatus(ctx.db, list.id, [args.listItemId], "in_basket").catch((err: unknown) => ctx.log.warn({ err, listItemId: args.listItemId }, "could not mark the list item in_basket"));
           }
-          if (args.alias) await rememberAlias(ctx.db, ctx.household.id, args.alias.name, String(productId), args.alias.source).catch(() => {});
+          if (args.alias) {
+            await rememberAlias(ctx.db, ctx.household.id, args.alias.name, String(productId), args.alias.source).catch((err: unknown) => ctx.log.warn({ err }, "could not remember the alias"));
+          }
           return {
             added: title,
             qty,
@@ -218,7 +223,7 @@ export function createStoreCapability(cfgDeps: StoreCapabilityDeps): Capability 
     : defineTool({
         name: "basket_add",
         description: "Give a one-tap Albert Heijn link to add a product (by numeric id from store_search) to the AH basket. The user taps it in the AH app to add and check out.",
-        schema: productSchema,
+        schema: productModelSchema,
         sideEffect: "none",
         async handler(args, ctx) {
           const ah = buildClient(storeDeps(ctx), ctx.household.id);

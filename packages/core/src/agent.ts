@@ -10,7 +10,7 @@ import {
 } from "@shopai/llm";
 import { and, eq, llmCalls, pendingActions, type Db, type StoredTurn } from "@shopai/db";
 import type { Capability, Logger, ToolContext } from "./types.js";
-import { ToolRegistry, compactJson, expandShopCall, type ToolExecution } from "./tools.js";
+import { ToolRegistry, argsFromModel, compactJson, expandShopCall, type ToolExecution } from "./tools.js";
 import { appendTurns, loadTurns } from "./memory.js";
 import { OVERHEARD_RULE, settleReply } from "./reply.js";
 
@@ -129,7 +129,7 @@ export class Agent {
       for (const call of res.toolCalls) {
         const tool = this.registry.get(call.name);
         if (tool?.sideEffect === "shop") {
-          const parsed = safeParseArgs(call.arguments);
+          const parsed = argsFromModel(tool, safeParseArgs(call.arguments));
           const expanded = await expandShopCall(this.registry, tool, parsed, ctx);
           if (expanded) {
             for (const a of expanded.actions) {
@@ -144,12 +144,12 @@ export class Agent {
               tool_call_id: call.id,
               name: call.name,
               content: compactJson({
+                ...(expanded.note && typeof expanded.note === "object" ? (expanded.note as Record<string, unknown>) : {}),
                 status: expanded.actions.length ? "awaiting_human_confirmation" : "nothing_to_queue",
                 queued: expanded.actions.length,
-                note: expanded.actions.length
-                  ? "Each product got its own button (with photo) under your message; a family member taps them or 'add all'. Tell the user what you proposed."
-                  : "Nothing could be queued.",
-                ...(expanded.note && typeof expanded.note === "object" ? (expanded.note as Record<string, unknown>) : {}),
+                instruction: expanded.actions.length
+                  ? "Each product got its own button (with photo) under your message; a family member taps them or 'add all'. Tell the user what you proposed, and the items that need a choice or were not found."
+                  : "No confident matches were queued. Tell the user, list the items that need a choice (with options) or were not found, and offer basket_add for their pick.",
               }),
             });
             toolsUsed.push(call.name);

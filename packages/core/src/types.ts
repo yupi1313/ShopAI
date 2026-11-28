@@ -32,6 +32,12 @@ export interface ToolDef<TArgs = unknown> {
   description: string;
   schema: z.ZodType<TArgs>;
   /**
+   * What the model sees and may send, when narrower than `schema`: keys only
+   * the code sets (e.g. an expansion's bookkeeping) are left out, and the
+   * agent strips them from model calls before anything is queued.
+   */
+  modelSchema?: z.ZodType;
+  /**
    * "shop" tools never run straight from the model: the call is stored as a
    * pending action and executed only after a human confirms.
    */
@@ -63,6 +69,7 @@ export function defineTool<S extends z.ZodType>(def: {
   name: string;
   description: string;
   schema: S;
+  modelSchema?: z.ZodType;
   sideEffect: SideEffect;
   handler(args: z.infer<S>, ctx: ToolContext): Promise<unknown>;
   expandPending?(args: z.infer<S>, ctx: ToolContext): Promise<PendingExpansion | null>;
